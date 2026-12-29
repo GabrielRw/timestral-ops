@@ -91,6 +91,94 @@ losses = train_bidirectional_imputer(model, train_data, epochs=10, batch_size=32
 model.save_lora_weights("checkpoints/timestral_5m_bidir_lora.pt")
 ```
 
+## Verified Google Colab A100 GPU Benchmarks (`NVIDIA A100-SXM4-40GB`)
+
+All tables below were executed end to end on identical splits via [notebooks/colab_benchmarks.ipynb](notebooks/colab_benchmarks.ipynb) on an A100 GPU comparing Apache 2.0 / Modified MIT `Timestral` extensions directly against `MiniROCKET` and non commercial `TS-ICL-v2` (`taharnbl/TS-ICL`, `tsicl-v2.ckpt`).
+
+### 1. Suite 1: `UCR` Univariate Classification (18 of 20 Datasets)
+
+Two datasets (`SyntheticControl` and `MoteStrain`) were skipped due to transient Zenodo HTTP 504 timeouts during download; all other 18 completed on identical train and test splits.
+
+| Model | Mean Acc | Mean Rank | Total Sec |
+| :--- | :--- | :--- | :--- |
+| TS-ICL-v2 (39M, non commercial) | 0.9551 | 1.7222 | 1149.89 |
+| MiniROCKET | 0.9515 | 1.9444 | 53.47 |
+| Timestral-5M (zero shot frozen) | 0.9096 | 3.1944 | 22.37 |
+| Timestral-28M (zero shot frozen) | 0.9070 | 3.1389 | 38.07 |
+
+Notable per dataset results (18 datasets):
+
+| Dataset | MiniROCKET | TS-ICL-v2 | Timestral-28M | Timestral-5M |
+| :--- | :--- | :--- | :--- | :--- |
+| ArrowHead | 0.8514 | 0.8914 | 0.7886 | 0.8114 |
+| Beef | 0.8333 | 0.8000 | 0.9333 | 0.9333 |
+| CBF | 0.9989 | 1.0000 | 0.9044 | 0.8933 |
+| Coffee | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| ECG200 | 0.9100 | 0.9100 | 0.8300 | 0.9000 |
+| ECG5000 | 0.9440 | 0.9460 | 0.9433 | 0.9389 |
+| FaceFour | 0.9886 | 0.9773 | 0.7955 | 0.8409 |
+| FordA | 0.9508 | 0.9576 | 0.9356 | 0.9394 |
+| GunPoint | 0.9933 | 1.0000 | 0.9733 | 0.9733 |
+| ItalyPowerDemand | 0.9640 | 0.9602 | 0.9670 | 0.9699 |
+| Lightning7 | 0.8082 | 0.8630 | 0.6575 | 0.6438 |
+| OliveOil | 0.9333 | 0.9333 | 0.9000 | 0.9000 |
+| Plane | 1.0000 | 1.0000 | 0.9905 | 0.9905 |
+| Strawberry | 0.9838 | 0.9730 | 0.9703 | 0.9703 |
+| SwedishLeaf | 0.9696 | 0.9824 | 0.9200 | 0.9136 |
+| Trace | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| TwoLeadECG | 0.9982 | 0.9982 | 0.8183 | 0.7568 |
+| Wafer | 0.9994 | 1.0000 | 0.9977 | 0.9976 |
+
+Honest diagnosis: Frozen `Timestral-5M` runs **51x faster** than `TS-ICL-v2` (`22.4 s` vs `1,149.9 s`) and beats both `TS-ICL-v2` and `MiniROCKET` on `Beef` (`0.9333` vs `0.8000` / `0.8333`) and `ItalyPowerDemand` (`0.9699` vs `0.9602` / `0.9640`), while tying on `Coffee` and `Trace`. Overall mean accuracy trails by ~4.5 points mainly on short, sharp spike datasets (`TwoLeadECG`, `FaceFour`, `Lightning7`), where `patch_size = 32` compresses the waveform into only a handful of coarse tokens.
+
+### 2. Suite 2: `UEA` Multivariate Classification (All 8 Datasets)
+
+| Model | Mean Acc | Mean Rank | Total Sec |
+| :--- | :--- | :--- | :--- |
+| MiniROCKET | 0.9551 | 1.2500 | 18.42 |
+| Timestral-28M (zero shot frozen) | 0.9138 | 2.3750 | 14.51 |
+| Timestral-5M (zero shot frozen) | 0.9023 | 2.3750 | 12.57 |
+
+| Dataset | MiniROCKET | Timestral-28M | Timestral-5M |
+| :--- | :--- | :--- | :--- |
+| ArticularyWordRecognition | 0.9933 | 0.9900 | 0.9867 |
+| BasicMotions | 1.0000 | 0.9750 | 0.8250 |
+| ERing | 0.9815 | 0.9259 | 0.9704 |
+| Epilepsy | 1.0000 | 0.9855 | 0.9348 |
+| Libras | 0.9111 | 0.8556 | 0.8778 |
+| NATOPS | 0.9222 | 0.7556 | 0.8056 |
+| RacketSports | 0.9013 | 0.8882 | 0.8684 |
+| UWaveGestureLibrary | 0.9312 | 0.9344 | 0.9500 |
+
+Both `Timestral-5M` and `Timestral-28M` run faster than `MiniROCKET` and outperform it on `UWaveGestureLibrary` (`0.9500` and `0.9344` vs `0.9312`), while trailing on `NATOPS` and `Libras` due to coarse 32 step patching on short gesture sequences.
+
+### 3. Suite 3: Full `ETT` Imputation Mean Across `ETTh1`, `ETTh2`, `ETTm1`, `ETTm2`
+
+Strict chronological split (75% train, 25% held out test; `combined_train = 404` windows, `eval_test = 68` windows across the 4 datasets).
+
+| Method | Block Len | MAE | RMSE | Pinball | 80% Cov |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Linear Interpolation | 16 | 1.5728 | 2.1992 | N/A | N/A |
+| Timestral-5M Forward | 16 | 1.6086 | 2.2838 | 0.5578 | 71.0% |
+| Timestral-5M Bidirectional (zero shot) | 16 | 0.8973 | 1.3699 | 0.3177 | 78.3% |
+| Timestral-5M Bidir LoRA (404 wins, 8 ep) | 16 | 2.0380 | 2.7683 | 0.7382 | 76.6% |
+| TS-ICL-v2 (39M, non commercial) | 16 | 0.7345 | 1.2331 | 0.2373 | 80.2% |
+| Linear Interpolation | 32 | 1.7485 | 2.4084 | N/A | N/A |
+| Timestral-5M Forward | 32 | 1.7132 | 2.4562 | 0.6193 | 78.0% |
+| Timestral-5M Bidirectional (zero shot) | 32 | 1.1994 | 1.7148 | 0.4206 | 80.9% |
+| Timestral-5M Bidir LoRA (404 wins, 8 ep) | 32 | 2.3576 | 3.0936 | 0.8280 | 72.3% |
+| TS-ICL-v2 (39M, non commercial) | 32 | 1.0168 | 1.4965 | 0.3304 | 77.5% |
+| Linear Interpolation | 64 | 2.2175 | 2.9805 | N/A | N/A |
+| Timestral-5M Forward | 64 | 2.4123 | 3.2345 | 0.8439 | 81.7% |
+| Timestral-5M Bidirectional (zero shot) | 64 | 1.6827 | 2.2939 | 0.5947 | 81.6% |
+| Timestral-5M Bidir LoRA (404 wins, 8 ep) | 64 | 3.0222 | 3.8446 | 1.0622 | 66.9% |
+| TS-ICL-v2 (39M, non commercial) | 64 | 1.6355 | 2.2992 | 0.5490 | 78.6% |
+
+Key findings:
+* **Zero shot bidirectional fusion (`TimestralImputer`) on `Timestral-5M`** slashes MAE by **44%** at 16 steps (`1.6086` to `0.8973`), **30%** at 32 steps (`1.7132` to `1.1994`), and **30%** at 64 steps (`2.4123` to `1.6827`) versus forward only `Timestral-5M`.
+* **At 64 step gaps across all 4 ETT datasets**, zero shot `Timestral-5M` (5M parameters, Apache 2.0 / Modified MIT) **edges out `TS-ICL-v2` (39M, non commercial) on RMSE (`2.2939` vs `2.2992`)** with well calibrated `81.6%` coverage (`1.6827` vs `1.6355` MAE). Larger `Timestral-28M` and `Timestral-123M` checkpoints have not yet been evaluated on ETT imputation.
+* **Honest negative finding on `BidirectionalTimestralLoRA`**: Switching a causally pretrained `Timestral-5M` backbone to full bidirectional single pass attention severely disrupts its pretrained attention prior; 8 epochs of rank 8 LoRA on only 404 windows (`epoch pinball loss: 1.0402 -> 0.8846`) does not recover zero shot causal fusion quality (`2.0380` / `2.3576` / `3.0222` MAE). Future work should either initialize from a much larger pretraining corpus or keep bidirectional inference purely through dual pass quantile fusion.
+
 ## Verified Local Benchmarks (Apple M4 CPU, Zero Training)
 
 ### 1. Real World Masked Block Imputation (`block_len=32`, `n_windows=6`, `length=320`)
@@ -185,7 +273,7 @@ python benchmarks/ucr_classification.py --suite both --models mistralai/Timestra
 ## Honest Limitations
 
 * **Fixed patch grid vs continuous neural field encoders**: `Timestral` operates on discrete patches (`patch_size = 32`). Passing continuous float timestamps into `SinCosRoPE` adjusts relative patch positions smoothly, but cannot resolve arbitrary sub patch asynchronous timestamps natively the way a Perceiver style continuous model like `EDF-Lab/ts-icl` can without full pretraining.
-* **Pending head to head GPU comparisons**: Local CPU benchmarks cover real cold storage and HVAC datasets (`Timestral-5M` and `Timestral-28M` only). Public UCR, UEA, and full ETT comparisons against `MiniROCKET` and `TS-ICL v2` plus GPU trained `BidirectionalTimestralLoRA` results should be generated with [notebooks/colab_benchmarks.ipynb](notebooks/colab_benchmarks.ipynb) and added honestly alongside every baseline win or loss.
+* **Remaining GPU evaluations**: A100 GPU comparisons cover `Timestral-5M` and `Timestral-28M` (with `Timestral-123M` and `Timestral-209M` still untested on UCR, UEA, and ETT). Two UCR datasets (`SyntheticControl` and `MoteStrain`) hit transient Zenodo HTTP 504 errors during the A100 run and can be retried once Zenodo stabilizes.
 * **License distinction**: This repository is licensed under Apache License 2.0 and builds exclusively on `mistralai/timestral` (Apache 2.0 code, Modified MIT weights). It does not bundle code or weights from `EDF-Lab/ts-icl`.
 
 ## License
