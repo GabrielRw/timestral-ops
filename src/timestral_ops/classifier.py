@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 import numpy as np
+import torch
 
 from timestral.forecaster import ArrayLike
 from timestral_ops.encoder import (
@@ -34,6 +35,49 @@ def _sq_dists(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.maximum(a2 + b2 - 2.0 * (a @ b.T), 0.0)
 
 
+def _is_cuda_device(device: str | torch.device | None) -> bool:
+    if device is None:
+        return False
+    return torch.device(device).type == "cuda" and torch.cuda.is_available()
+
+
+def _gram_matmul(z: np.ndarray, device: str | torch.device | None = None) -> np.ndarray:
+    """Compute symmetric Gram matrix `Z @ Z.T` on CUDA when available or CPU BLAS."""
+    if _is_cuda_device(device):
+        n, f = z.shape
+        use_fp32 = (n * f) > 10_000_000
+        dt = torch.float32 if use_fp32 else torch.float64
+        with torch.inference_mode():
+            zt = torch.as_tensor(z, dtype=dt, device=device)
+            g = zt @ zt.t()
+            return g.to(torch.float64).cpu().numpy()
+    return z @ z.T
+
+
+def _left_t_matmul(z: np.ndarray, dual: np.ndarray, device: str | torch.device | None = None) -> np.ndarray:
+    """Compute `Z.T @ dual` on CUDA when available or CPU BLAS."""
+    if _is_cuda_device(device):
+        n, f = z.shape
+        use_fp32 = (n * f) > 10_000_000
+        dt = torch.float32 if use_fp32 else torch.float64
+        with torch.inference_mode():
+            zt = torch.as_tensor(z, dtype=dt, device=device)
+            dt_t = torch.as_tensor(dual, dtype=dt, device=device)
+            return (zt.t() @ dt_t).to(torch.float64).cpu().numpy()
+    return z.T @ dual
+
+
+def _symmetric_eigh(mat: np.ndarray, device: str | torch.device | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Eigendecompose a symmetric matrix on CUDA via `torch.linalg.eigh` or CPU NumPy."""
+    sym = 0.5 * (mat + mat.T)
+    if _is_cuda_device(device):
+        with torch.inference_mode():
+            mt = torch.as_tensor(sym, dtype=torch.float64, device=device)
+            lam, q = torch.linalg.eigh(mt)
+            return lam.cpu().numpy(), q.cpu().numpy()
+    return np.linalg.eigh(sym)
+
+
 @dataclass(frozen=True)
 class ClassificationResult:
     """Output container returned by `TimestralClassifier.classify`."""
@@ -56,11 +100,13 @@ class LOORidgeClassifier:
         self,
         alphas: Sequence[float] | np.ndarray | None = None,
         scoring: Literal["accuracy", "mse"] = "accuracy",
+        device: str | torch.device | None = None,
     ) -> None:
         if scoring not in ("accuracy", "mse"):
             raise ValueError(f"scoring must be 'accuracy' or 'mse', got {scoring!r}")
         self.alphas = np.logspace(-3, 5, 25) if alphas is None else np.asarray(alphas, dtype=np.float64)
         self.scoring = scoring
+        self.device = device
 
         self.classes_: np.ndarray | None = None
         self.feature_mean_: np.ndarray | None = None
@@ -91,7 +137,7 @@ class LOORidgeClassifier:
             raise ValueError(f"Expected 1D label array, got shape {y_arr.shape}")
 
         z = self._standardize(x, fit=True)
-        n_samples = z.shape[0]
+        n_samples, n_features = z.shape
         if n_samples != y_arr.shape[0]:
             raise ValueError(f"Sample count mismatch: X has {n_samples}, y has {y_arr.shape[0]}")
         if n_samples < 2:
@@ -104,8 +150,18 @@ class LOORidgeClassifier:
         y_mean = y_onehot.mean(axis=0)
         y_centered = y_onehot - y_mean
 
-        u, s, vt = np.linalg.svd(z, full_matrices=False)
-        s2 = s * s
+        use_dual = n_features > n_samples
+        if use_dual:
+            # Exact dual Gram eigendecomposition avoids slow N x F SVD when F > N
+            gram = _gram_matmul(z, self.device)
+            s2, u = _symmetric_eigh(gram, self.device)
+            s2 = np.maximum(s2, 0.0)
+            s = None
+            vt = None
+        else:
+            u, s, vt = np.linalg.svd(z, full_matrices=False)
+            s2 = s * s
+
         u2 = u * u
         ut_y = u.T @ y_centered
 
@@ -135,8 +191,13 @@ class LOORidgeClassifier:
                 best_mse = loo_mse
                 best_residuals = residuals
 
-        final_factors = s / (s2 + best_alpha)
-        self.coef_ = vt.T @ (final_factors[:, None] * ut_y)
+        if use_dual:
+            dual = u @ ((1.0 / (s2 + best_alpha))[:, None] * ut_y)
+            self.coef_ = _left_t_matmul(z, dual, self.device)
+        else:
+            assert s is not None and vt is not None
+            final_factors = s / (s2 + best_alpha)
+            self.coef_ = vt.T @ (final_factors[:, None] * ut_y)
         self.intercept_ = y_mean
         self.classes_ = classes
         self.best_alpha_ = best_alpha
@@ -176,7 +237,8 @@ class LOOKernelRidgeClassifier:
         alphas: Sequence[float] | np.ndarray | None = None,
         gamma_multipliers: tuple[float, ...] = (0.25, 1.0, 4.0),
         scoring: Literal["accuracy", "mse"] = "accuracy",
-        max_kernel_samples: int = 2200,
+        max_kernel_samples: int = 1500,
+        device: str | torch.device | None = None,
     ) -> None:
         if scoring not in ("accuracy", "mse"):
             raise ValueError(f"scoring must be 'accuracy' or 'mse', got {scoring!r}")
@@ -184,6 +246,7 @@ class LOOKernelRidgeClassifier:
         self.gamma_multipliers = gamma_multipliers
         self.scoring = scoring
         self.max_kernel_samples = max_kernel_samples
+        self.device = device
 
         self.classes_: np.ndarray | None = None
         self.feature_mean_: np.ndarray | None = None
@@ -211,11 +274,24 @@ class LOOKernelRidgeClassifier:
         assert self.feature_mean_ is not None and self.feature_std_ is not None
         return _l2_normalize_rows((x64 - self.feature_mean_) / self.feature_std_)
 
-    @staticmethod
-    def _build_kernel(a: np.ndarray, b: np.ndarray, kernel: str, gamma: float | None) -> np.ndarray:
+    def _build_kernel(
+        self,
+        a: np.ndarray,
+        b: np.ndarray,
+        kernel: str,
+        gamma: float | None,
+        device: str | torch.device | None = None,
+    ) -> np.ndarray:
         if kernel == "cosine":
+            if a is b:
+                return _gram_matmul(a, device)
             return a @ b.T
         assert gamma is not None
+        if a is b and _is_cuda_device(device):
+            g = _gram_matmul(a, device)
+            diag = np.diag(g)[:, None]
+            d2 = np.maximum(diag + diag.T - 2.0 * g, 0.0)
+            return np.exp(-gamma * d2)
         return np.exp(-gamma * _sq_dists(a, b))
 
     def fit(self, x: np.ndarray, y: ArrayLike, kernels: Sequence[str] = ("cosine", "rbf")) -> "LOOKernelRidgeClassifier":
@@ -230,7 +306,7 @@ class LOOKernelRidgeClassifier:
             raise ValueError("LOOKernelRidgeClassifier requires at least 2 training samples")
 
         if n_samples > self.max_kernel_samples:
-            fb = LOORidgeClassifier(scoring=self.scoring)
+            fb = LOORidgeClassifier(scoring=self.scoring, device=self.device)
             fb.fit(x, y_arr)
             self._linear_fallback = fb
             self.classes_ = fb.classes_
@@ -253,7 +329,9 @@ class LOOKernelRidgeClassifier:
         if "cosine" in kernels:
             candidates.append(("cosine", None))
         if "rbf" in kernels:
-            d2 = _sq_dists(z, z)
+            g_tmp = _gram_matmul(z, self.device)
+            diag_g = np.diag(g_tmp)[:, None]
+            d2 = np.maximum(diag_g + diag_g.T - 2.0 * g_tmp, 0.0)
             upper = d2[np.triu_indices(n_samples, k=1)]
             pos = upper[upper > 1e-12]
             med_d2 = float(np.median(pos)) if len(pos) > 0 else 1.0
@@ -268,14 +346,12 @@ class LOOKernelRidgeClassifier:
         best_kc_eig: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 
         for k_name, gamma in candidates:
-            k_mat = self._build_kernel(z, z, k_name, gamma)
+            k_mat = self._build_kernel(z, z, k_name, gamma, device=self.device)
             row_mean = k_mat.mean(axis=1, keepdims=True)
             col_mean = k_mat.mean(axis=0, keepdims=True)
             grand = float(k_mat.mean())
             k_centered = k_mat - row_mean - col_mean + grand
-            k_centered = 0.5 * (k_centered + k_centered.T)
-
-            lam, q = np.linalg.eigh(k_centered)
+            lam, q = _symmetric_eigh(k_centered, self.device)
             # Drop the constant null eigenvector explicitly for exact intercept equivalence
             lam = np.maximum(lam, 0.0)
             q_valid = q[:, 1:]
@@ -527,10 +603,12 @@ class TimestralClassifier:
             for h_type in head_types:
                 if h_type == "linear":
                     clf: LOORidgeClassifier | LOOKernelRidgeClassifier = LOORidgeClassifier(
-                        alphas=self.alphas, scoring=self.scoring
+                        alphas=self.alphas, scoring=self.scoring, device=self.encoder.device
                     )
                 else:
-                    clf = LOOKernelRidgeClassifier(alphas=self.alphas, scoring=self.scoring)
+                    clf = LOOKernelRidgeClassifier(
+                        alphas=self.alphas, scoring=self.scoring, device=self.encoder.device
+                    )
                 clf.fit(mat, y)
                 assert clf.loo_accuracy_ is not None and clf.loo_mse_ is not None and clf.best_alpha_ is not None
                 tag = f"{feat_name}:{h_type}"

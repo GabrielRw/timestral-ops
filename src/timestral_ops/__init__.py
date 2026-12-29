@@ -25,7 +25,7 @@ from timestral_ops.lora import (
     train_bidirectional_imputer,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "BidirectionalTimestralLoRA",
