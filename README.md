@@ -16,10 +16,6 @@
   <img src="https://img.shields.io/badge/PyTorch-2.0+-EE4C2C.svg" alt="PyTorch">
 </p>
 
-<p align="center">
-  <img src="assets/timestral_vs_timestral_ops.svg" alt="Comparison between vanilla Timestral and timestral-ops" width="900">
-</p>
-
 `mistralai/timestral` ships fast, compact, commercially friendly time series foundation models built strictly for forward forecasting. `EDF-Lab/ts-icl` shows how powerful unified imputation and frozen representation classification are, but releases its weights under a non commercial license. `timestral-ops` brings those practical workflows directly to unmodified `Timestral-5M`, `Timestral-28M`, `Timestral-123M`, and `Timestral-209M` checkpoints under Apache 2.0.
 
 ## At a Glance
