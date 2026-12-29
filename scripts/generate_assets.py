@@ -417,12 +417,100 @@ def build_a100_benchmarks_svg(out_path: Path) -> None:
     out_path.write_text("\n".join(svg) + "\n", encoding="utf-8")
 
 
+def build_logo_svg(out_path: Path) -> None:
+    """Generate crisp minimalist two converging arrow pixel logo (21x21 grid)."""
+    px = 8
+    grid_n = 21
+    size = grid_n * px
+    rects: list[str] = []
+
+    def put(col: int, row: int, color: str, opacity: float | None = None) -> None:
+        op = f' fill-opacity="{opacity:.2f}"' if opacity is not None else ""
+        rects.append(f'  <rect x="{col * px}" y="{row * px}" width="{px}" height="{px}" fill="{color}"{op}/>')
+
+    # Left arrow pointing right (cols 1..7, rows 3..9): Timestral blue bevel
+    for c in range(1, 5):
+        put(c, 5, "#55B3FB")
+        put(c, 6, "#0082E6")
+        put(c, 7, "#005EA8")
+    left_head = [
+        (4, 3, "#55B3FB"), (4, 4, "#55B3FB"), (4, 5, "#0082E6"), (4, 6, "#0082E6"),
+        (4, 7, "#005EA8"), (4, 8, "#005EA8"), (4, 9, "#005EA8"),
+        (5, 4, "#55B3FB"), (5, 5, "#55B3FB"), (5, 6, "#0082E6"), (5, 7, "#005EA8"), (5, 8, "#005EA8"),
+        (6, 5, "#55B3FB"), (6, 6, "#0082E6"), (6, 7, "#005EA8"),
+        (7, 6, "#0082E6"),
+    ]
+    for c, r, col in left_head:
+        put(c, r, col)
+
+    # Right arrow pointing left (cols 13..19, rows 3..9): Mistral orange bevel
+    for c in range(16, 20):
+        put(c, 5, "#FF8205")
+        put(c, 6, "#FA500F")
+        put(c, 7, "#C23B06")
+    right_head = [
+        (16, 3, "#FF8205"), (16, 4, "#FF8205"), (16, 5, "#FA500F"), (16, 6, "#FA500F"),
+        (16, 7, "#C23B06"), (16, 8, "#C23B06"), (16, 9, "#C23B06"),
+        (15, 4, "#FF8205"), (15, 5, "#FF8205"), (15, 6, "#FA500F"), (15, 7, "#C23B06"), (15, 8, "#C23B06"),
+        (14, 5, "#FF8205"), (14, 6, "#FA500F"), (14, 7, "#C23B06"),
+        (13, 6, "#FA500F"),
+    ]
+    for c, r, col in right_head:
+        put(c, r, col)
+
+    # Center convergence diamond spark (col 10, rows 5..7)
+    put(10, 5, "#FFAF00")
+    put(9, 6, "#FFAF00")
+    put(10, 6, "#FFE082")
+    put(11, 6, "#FFAF00")
+    put(10, 7, "#FFAF00")
+
+    # Subtle dotted vertical gap boundaries framing the reconstructed center span
+    for c in (7, 13):
+        for r in (11, 13, 15, 17):
+            put(c, r, "#71717A", opacity=0.45)
+
+    # Lower wave: left observed (blue) -> reconstructed center bridge (gold) -> right observed (orange)
+    left_wave = [(1, 15), (2, 14), (3, 13), (4, 14), (5, 15), (6, 16)]
+    for c, r in left_wave:
+        put(c, r, "#55B3FB")
+        put(c, r + 1, "#0082E6")
+
+    bridge_wave = [
+        (7, 15, "#FFAF00", "#0082E6"),
+        (8, 14, "#FFD166", "#FFAF00"),
+        (9, 13, "#FFD166", "#FFAF00"),
+        (10, 12, "#FFE082", "#FFAF00"),
+        (11, 13, "#FFD166", "#FFAF00"),
+        (12, 14, "#FFD166", "#FFAF00"),
+        (13, 15, "#FFAF00", "#FA500F"),
+    ]
+    for c, r, top_col, bot_col in bridge_wave:
+        put(c, r, top_col)
+        put(c, r + 1, bot_col)
+
+    right_wave = [(14, 16), (15, 15), (16, 14), (17, 13), (18, 14), (19, 15)]
+    for c, r in right_wave:
+        put(c, r, "#FF8205")
+        put(c, r + 1, "#FA500F")
+
+    svg = [
+        f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" fill="none" shape-rendering="crispEdges" xmlns="http://www.w3.org/2000/svg">',
+        *rects,
+        "</svg>",
+    ]
+    out_path.write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    logo_path = ASSETS_DIR / "timestral_ops_logo.svg"
     comp_path = ASSETS_DIR / "timestral_vs_timestral_ops.svg"
     bench_path = ASSETS_DIR / "benchmarks_a100.svg"
+    build_logo_svg(logo_path)
     build_comparison_svg(comp_path)
     build_a100_benchmarks_svg(bench_path)
+    print(f"Generated {logo_path} ({logo_path.stat().st_size} bytes)")
     print(f"Generated {comp_path} ({comp_path.stat().st_size} bytes)")
     print(f"Generated {bench_path} ({bench_path.stat().st_size} bytes)")
 

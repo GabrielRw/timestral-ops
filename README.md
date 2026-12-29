@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/timestral_ops_logo.png" alt="timestral-ops bidirectional two headed pixel cat logo" width="148">
+  <img src="assets/timestral_ops_logo.svg" alt="timestral-ops bidirectional arrows logo" width="116" height="116">
 </p>
 
 <h1 align="center">timestral-ops</h1>
