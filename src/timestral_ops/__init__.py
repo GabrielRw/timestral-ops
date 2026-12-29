@@ -1,7 +1,18 @@
 """Classification, probabilistic imputation, and bidirectional LoRA for Timestral."""
 
-from timestral_ops.classifier import ClassificationResult, LOORidgeClassifier, TimestralClassifier
-from timestral_ops.encoder import EncoderOutput, RandomConvFeatureExtractor, TimestralEncoder
+from timestral_ops.classifier import (
+    ClassificationResult,
+    LOOKernelRidgeClassifier,
+    LOORidgeClassifier,
+    TimestralClassifier,
+)
+from timestral_ops.encoder import (
+    EncoderOutput,
+    QuantileConvFeatureExtractor,
+    RandomConvFeatureExtractor,
+    RawMultiScaleConvExtractor,
+    TimestralEncoder,
+)
 from timestral_ops.imputer import ImputationResult, MissingBlock, TimestralImputer
 from timestral_ops.lora import (
     BidirectionalTimestralLoRA,
@@ -14,18 +25,21 @@ from timestral_ops.lora import (
     train_bidirectional_imputer,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "BidirectionalTimestralLoRA",
     "ClassificationResult",
     "EncoderOutput",
     "ImputationResult",
+    "LOOKernelRidgeClassifier",
     "LOORidgeClassifier",
     "LoRAConfig",
     "LoRALinear",
     "MissingBlock",
+    "QuantileConvFeatureExtractor",
     "RandomConvFeatureExtractor",
+    "RawMultiScaleConvExtractor",
     "TimestralClassifier",
     "TimestralEncoder",
     "TimestralImputer",

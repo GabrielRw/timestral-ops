@@ -1,4 +1,4 @@
-"""Closed form Leave One Out Ridge classification on frozen Timestral embeddings."""
+"""Closed form Leave One Out Linear and Kernel Ridge classifiers on frozen Timestral."""
 
 from __future__ import annotations
 
@@ -9,13 +9,29 @@ from typing import Literal, Sequence
 import numpy as np
 
 from timestral.forecaster import ArrayLike
-from timestral_ops.encoder import TimestralEncoder
+from timestral_ops.encoder import (
+    QuantileConvFeatureExtractor,
+    RawMultiScaleConvExtractor,
+    TimestralEncoder,
+    _pool_patch_embeddings,
+)
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
     shifted = logits - logits.max(axis=-1, keepdims=True)
     exp_x = np.exp(shifted)
     return exp_x / np.clip(exp_x.sum(axis=-1, keepdims=True), 1e-12, None)
+
+
+def _l2_normalize_rows(z: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(z, axis=1, keepdims=True)
+    return z / np.maximum(norms, 1e-8)
+
+
+def _sq_dists(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    a2 = np.sum(a * a, axis=1, keepdims=True)
+    b2 = np.sum(b * b, axis=1, keepdims=True).T
+    return np.maximum(a2 + b2 - 2.0 * (a @ b.T), 0.0)
 
 
 @dataclass(frozen=True)
@@ -102,7 +118,6 @@ class LOORidgeClassifier:
         for alpha in self.alphas:
             a = float(alpha)
             shrink = s2 / (s2 + a)
-            # Hat matrix diagonal includes 1/N contribution from the unpenalized intercept
             h = (1.0 / n_samples) + (u2 @ shrink)
             denom = np.clip(1.0 - h, 1e-6, None)[:, None]
 
@@ -112,11 +127,7 @@ class LOORidgeClassifier:
             loo_preds = y_onehot - residuals
             loo_acc = float(np.mean(np.argmax(loo_preds, axis=1) == y_idx))
 
-            if self.scoring == "accuracy":
-                key = (-loo_acc, loo_mse)
-            else:
-                key = (loo_mse, -loo_acc)
-
+            key = (-loo_acc, loo_mse) if self.scoring == "accuracy" else (loo_mse, -loo_acc)
             if best_key is None or key < best_key:
                 best_key = key
                 best_alpha = a
@@ -148,45 +159,258 @@ class LOORidgeClassifier:
     def predict(self, x: np.ndarray) -> np.ndarray:
         """Predict class labels shaped `(N,)`."""
         assert self.classes_ is not None
-        scores = self.decision_function(x)
-        return self.classes_[np.argmax(scores, axis=1)]
+        return self.classes_[np.argmax(self.decision_function(x), axis=1)]
+
+
+class LOOKernelRidgeClassifier:
+    """Exact closed form Leave One Out Kernel Ridge classifier (Cosine and RBF kernels).
+
+    Centers each candidate Gram matrix `K_c = C K C`, eigendecomposes it once, and
+    evaluates exact Leave One Out errors for regularized least squares with an
+    unpenalized intercept across both cosine and multi scale RBF kernels.
+    Falls back cleanly to `LOORidgeClassifier` when `N > max_kernel_samples`.
+    """
+
+    def __init__(
+        self,
+        alphas: Sequence[float] | np.ndarray | None = None,
+        gamma_multipliers: tuple[float, ...] = (0.25, 1.0, 4.0),
+        scoring: Literal["accuracy", "mse"] = "accuracy",
+        max_kernel_samples: int = 2200,
+    ) -> None:
+        if scoring not in ("accuracy", "mse"):
+            raise ValueError(f"scoring must be 'accuracy' or 'mse', got {scoring!r}")
+        self.alphas = np.logspace(-4, 4, 21) if alphas is None else np.asarray(alphas, dtype=np.float64)
+        self.gamma_multipliers = gamma_multipliers
+        self.scoring = scoring
+        self.max_kernel_samples = max_kernel_samples
+
+        self.classes_: np.ndarray | None = None
+        self.feature_mean_: np.ndarray | None = None
+        self.feature_std_: np.ndarray | None = None
+        self.z_train_: np.ndarray | None = None
+        self.dual_coef_: np.ndarray | None = None
+        self.intercept_: np.ndarray | None = None
+        self.best_kernel_: str | None = None
+        self.best_gamma_: float | None = None
+        self.best_alpha_: float | None = None
+        self.loo_accuracy_: float | None = None
+        self.loo_mse_: float | None = None
+        self.loo_residuals_: np.ndarray | None = None
+        self._linear_fallback: LOORidgeClassifier | None = None
+
+    def _transform_inputs(self, x: np.ndarray, fit: bool = False) -> np.ndarray:
+        x64 = np.asarray(x, dtype=np.float64)
+        x64 = np.nan_to_num(x64, nan=0.0, posinf=0.0, neginf=0.0)
+        if fit:
+            mean = x64.mean(axis=0)
+            std = x64.std(axis=0)
+            std = np.where(std < 1e-8, 1.0, std)
+            self.feature_mean_ = mean
+            self.feature_std_ = std
+        assert self.feature_mean_ is not None and self.feature_std_ is not None
+        return _l2_normalize_rows((x64 - self.feature_mean_) / self.feature_std_)
+
+    @staticmethod
+    def _build_kernel(a: np.ndarray, b: np.ndarray, kernel: str, gamma: float | None) -> np.ndarray:
+        if kernel == "cosine":
+            return a @ b.T
+        assert gamma is not None
+        return np.exp(-gamma * _sq_dists(a, b))
+
+    def fit(self, x: np.ndarray, y: ArrayLike, kernels: Sequence[str] = ("cosine", "rbf")) -> "LOOKernelRidgeClassifier":
+        """Fit exact LOO Kernel Ridge selecting `(kernel, gamma, alpha)` analytically."""
+        y_arr = np.asarray(y)
+        if y_arr.ndim != 1:
+            raise ValueError(f"Expected 1D label array, got shape {y_arr.shape}")
+        n_samples = len(y_arr)
+        if n_samples != len(x):
+            raise ValueError(f"Sample count mismatch: X has {len(x)}, y has {n_samples}")
+        if n_samples < 2:
+            raise ValueError("LOOKernelRidgeClassifier requires at least 2 training samples")
+
+        if n_samples > self.max_kernel_samples:
+            fb = LOORidgeClassifier(scoring=self.scoring)
+            fb.fit(x, y_arr)
+            self._linear_fallback = fb
+            self.classes_ = fb.classes_
+            self.best_kernel_ = "linear_fallback"
+            self.best_alpha_ = fb.best_alpha_
+            self.loo_accuracy_ = fb.loo_accuracy_
+            self.loo_mse_ = fb.loo_mse_
+            self.loo_residuals_ = fb.loo_residuals_
+            return self
+
+        self._linear_fallback = None
+        z = self._transform_inputs(x, fit=True)
+        classes, y_idx = np.unique(y_arr, return_inverse=True)
+        y_onehot = np.zeros((n_samples, len(classes)), dtype=np.float64)
+        y_onehot[np.arange(n_samples), y_idx] = 1.0
+        y_mean = y_onehot.mean(axis=0)
+        y_centered = y_onehot - y_mean
+
+        candidates: list[tuple[str, float | None]] = []
+        if "cosine" in kernels:
+            candidates.append(("cosine", None))
+        if "rbf" in kernels:
+            d2 = _sq_dists(z, z)
+            upper = d2[np.triu_indices(n_samples, k=1)]
+            pos = upper[upper > 1e-12]
+            med_d2 = float(np.median(pos)) if len(pos) > 0 else 1.0
+            for mult in self.gamma_multipliers:
+                candidates.append(("rbf", float(mult / max(med_d2, 1e-8))))
+
+        best_key: tuple[float, float] | None = None
+        best_spec: tuple[str, float | None, float] = ("cosine", None, float(self.alphas[0]))
+        best_acc = -1.0
+        best_mse = float("inf")
+        best_res: np.ndarray | None = None
+        best_kc_eig: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+
+        for k_name, gamma in candidates:
+            k_mat = self._build_kernel(z, z, k_name, gamma)
+            row_mean = k_mat.mean(axis=1, keepdims=True)
+            col_mean = k_mat.mean(axis=0, keepdims=True)
+            grand = float(k_mat.mean())
+            k_centered = k_mat - row_mean - col_mean + grand
+            k_centered = 0.5 * (k_centered + k_centered.T)
+
+            lam, q = np.linalg.eigh(k_centered)
+            # Drop the constant null eigenvector explicitly for exact intercept equivalence
+            lam = np.maximum(lam, 0.0)
+            q_valid = q[:, 1:]
+            lam_valid = lam[1:]
+            q2 = q_valid * q_valid
+            qt_y = q_valid.T @ y_centered
+
+            for alpha in self.alphas:
+                a = float(alpha)
+                shrink = lam_valid / (lam_valid + a)
+                h = (1.0 / n_samples) + (q2 @ shrink)
+                denom = np.clip(1.0 - h, 1e-6, None)[:, None]
+                y_hat_c = q_valid @ (shrink[:, None] * qt_y)
+                residuals = (y_centered - y_hat_c) / denom
+                loo_mse = float(np.mean(residuals * residuals))
+                loo_preds = y_onehot - residuals
+                loo_acc = float(np.mean(np.argmax(loo_preds, axis=1) == y_idx))
+
+                key = (-loo_acc, loo_mse) if self.scoring == "accuracy" else (loo_mse, -loo_acc)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_spec = (k_name, gamma, a)
+                    best_acc = loo_acc
+                    best_mse = loo_mse
+                    best_res = residuals
+                    best_kc_eig = (k_mat, q_valid, lam_valid)
+
+        k_name, gamma, best_alpha = best_spec
+        assert best_kc_eig is not None
+        k_best, q_valid, lam_valid = best_kc_eig
+        inv_lam = 1.0 / (lam_valid + best_alpha)
+        dual_c = q_valid @ (inv_lam[:, None] * (q_valid.T @ y_centered))
+        intercept = y_mean - (k_best @ dual_c).mean(axis=0)
+
+        self.classes_ = classes
+        self.z_train_ = z
+        self.dual_coef_ = dual_c
+        self.intercept_ = intercept
+        self.best_kernel_ = k_name
+        self.best_gamma_ = gamma
+        self.best_alpha_ = best_alpha
+        self.loo_accuracy_ = best_acc
+        self.loo_mse_ = best_mse
+        self.loo_residuals_ = best_res
+        return self
+
+    def decision_function(self, x: np.ndarray) -> np.ndarray:
+        """Return unnormalized class scores shaped `(N, C)`."""
+        if self._linear_fallback is not None:
+            return self._linear_fallback.decision_function(x)
+        if self.z_train_ is None or self.dual_coef_ is None or self.intercept_ is None or self.best_kernel_ is None:
+            raise RuntimeError("LOOKernelRidgeClassifier must be fitted before calling predict")
+        z_test = self._transform_inputs(x, fit=False)
+        k_test = self._build_kernel(z_test, self.z_train_, self.best_kernel_, self.best_gamma_)
+        return k_test @ self.dual_coef_ + self.intercept_
+
+    def predict_proba(self, x: np.ndarray) -> np.ndarray:
+        """Return softmax class probabilities shaped `(N, C)`."""
+        return _softmax(self.decision_function(x))
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """Predict class labels shaped `(N,)`."""
+        assert self.classes_ is not None
+        return self.classes_[np.argmax(self.decision_function(x), axis=1)]
+
+
+def _fit_block_scaler(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    x64 = np.nan_to_num(np.asarray(arr, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    mean = x64.mean(axis=0)
+    std = x64.std(axis=0)
+    std = np.where(std < 1e-8, 1.0, std)
+    return mean, std
+
+
+def _apply_block_scaler(arr: np.ndarray, mean: np.ndarray, std: np.ndarray, weight: float = 1.0) -> np.ndarray:
+    x64 = np.nan_to_num(np.asarray(arr, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    return (((x64 - mean) / std) * weight).astype(np.float32)
 
 
 class TimestralClassifier:
     """Few shot time series classifier built on frozen Timestral representations.
 
-    Implements the TS-ICL v2 classification recipe (encoder embeddings, optional
-    random 1D convolutions, and exact closed form LOO Ridge selection) on top of
-    Apache 2.0 / Modified MIT licensed Timestral backbones.
+    v0.2 defaults use strictly in distribution dual causal encoding with multi offset
+    dense patching, GPU accelerated quantile PPV convolutions calibrated on training
+    data only, and exact Leave One Out selection between Linear and Kernel Ridge.
     """
 
     def __init__(
         self,
         encoder: TimestralEncoder,
         representation_mode: Literal["auto", "last", "combined"] = "auto",
-        bidirectional: bool = True,
+        encoding_mode: Literal["dual_causal", "bidirectional", "causal"] = "dual_causal",
+        shifts: tuple[int, ...] = (0, 8, 16, 24),
+        min_series_len: int = 128,
+        feature_preset: Literal["pure", "hybrid"] = "pure",
+        head: Literal["auto", "linear", "kernel"] = "auto",
+        bidirectional: bool | None = None,
         use_random_conv: bool = True,
         batch_size: int = 32,
         scoring: Literal["accuracy", "mse"] = "accuracy",
         alphas: Sequence[float] | np.ndarray | None = None,
-        global_norm: bool = True,
+        global_norm: bool | None = None,
+        seed: int = 42,
     ) -> None:
         if representation_mode not in ("auto", "last", "combined"):
-            raise ValueError(
-                f"representation_mode must be 'auto', 'last', or 'combined', got {representation_mode!r}"
-            )
+            raise ValueError(f"representation_mode must be 'auto', 'last', or 'combined', got {representation_mode!r}")
+        if feature_preset not in ("pure", "hybrid"):
+            raise ValueError(f"feature_preset must be 'pure' or 'hybrid', got {feature_preset!r}")
+        if head not in ("auto", "linear", "kernel"):
+            raise ValueError(f"head must be 'auto', 'linear', or 'kernel', got {head!r}")
+
+        # Keep explicit backward compatibility if caller passes legacy bidirectional=...
+        if bidirectional is not None:
+            encoding_mode = "bidirectional" if bidirectional else "causal"
+
         self.encoder = encoder
         self.representation_mode = representation_mode
-        self.bidirectional = bidirectional
+        self.encoding_mode = encoding_mode
+        self.shifts = shifts
+        self.min_series_len = min_series_len
+        self.feature_preset = feature_preset
+        self.head = head
         self.use_random_conv = use_random_conv
         self.batch_size = batch_size
         self.scoring = scoring
         self.alphas = alphas
         self.global_norm = global_norm
+        self.seed = seed
 
-        self.head_: LOORidgeClassifier | None = None
+        self.head_: LOORidgeClassifier | LOOKernelRidgeClassifier | None = None
         self.selected_mode_: str | None = None
         self.loo_scores_: dict[str, dict[str, float]] = {}
+        self._qconvs: dict[str, QuantileConvFeatureExtractor] = {}
+        self._raw_conv: RawMultiScaleConvExtractor | None = None
+        self._scalers: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
     @classmethod
     def from_pretrained(
@@ -209,6 +433,76 @@ class TimestralClassifier:
     def classes_(self) -> np.ndarray | None:
         return self.head_.classes_ if self.head_ is not None else None
 
+    def _build_emb_features(
+        self,
+        view_name: str,
+        seq_tensor,
+        valid_mask,
+        fit: bool,
+    ) -> np.ndarray:
+        seq_np = seq_tensor.numpy().astype(np.float32)
+        val_np = valid_mask.numpy()
+        b = seq_np.shape[0]
+        parts = [_pool_patch_embeddings(seq_np, val_np).reshape(b, -1)]
+        if self.use_random_conv:
+            if fit:
+                conv = QuantileConvFeatureExtractor(
+                    in_channels=seq_np.shape[-1],
+                    out_channels=48,
+                    kernel_sizes=(3, 5, 7),
+                    dilations=(1, 2, 4),
+                    seed=self.seed,
+                )
+                conv.fit(seq_tensor, valid_mask, device=self.encoder.device)
+                self._qconvs[view_name] = conv
+            else:
+                conv = self._qconvs[view_name]
+            conv_feats = conv.transform(seq_tensor, valid_mask, device=self.encoder.device, batch_size=max(32, self.batch_size * 2))
+            parts.append(conv_feats.reshape(b, -1))
+        return np.concatenate(parts, axis=-1).astype(np.float32)
+
+    def _extract_candidate_matrices(
+        self,
+        x: ArrayLike,
+        observation_mask: ArrayLike | None,
+        fit: bool,
+    ) -> dict[str, np.ndarray]:
+        dense_views, valid = self.encoder.extract_dense_views(
+            context=x,
+            observation_mask=observation_mask,
+            encoding_mode=self.encoding_mode,
+            shifts=self.shifts,
+            min_series_len=self.min_series_len,
+            batch_size=self.batch_size,
+            global_norm=self.global_norm,
+        )
+
+        base_names = ["last", "combined"] if self.representation_mode == "auto" else [self.representation_mode]
+        matrices: dict[str, np.ndarray] = {}
+        for name in base_names:
+            raw_emb = self._build_emb_features(name, dense_views[name], valid, fit=fit)
+            if fit:
+                self._scalers[name] = _fit_block_scaler(raw_emb)
+            mean, std = self._scalers[name]
+            matrices[name] = _apply_block_scaler(raw_emb, mean, std, weight=1.0)
+
+        if self.feature_preset == "hybrid":
+            if fit:
+                self._raw_conv = RawMultiScaleConvExtractor(seed=self.seed)
+                self._raw_conv.fit(x, observation_mask=observation_mask, device=self.encoder.device)
+            assert self._raw_conv is not None
+            raw_conv_feats = self._raw_conv.transform(x, observation_mask=observation_mask, device=self.encoder.device)
+            if fit:
+                self._scalers["raw_conv"] = _fit_block_scaler(raw_conv_feats)
+            r_mean, r_std = self._scalers["raw_conv"]
+            raw_scaled = _apply_block_scaler(raw_conv_feats, r_mean, r_std, weight=1.0)
+            for name in base_names:
+                # Balance embedding and raw feature norms by sqrt(dim) so neither branch dominates
+                w_emb = 1.0 / np.sqrt(max(matrices[name].shape[1], 1))
+                w_raw = 1.0 / np.sqrt(max(raw_scaled.shape[1], 1))
+                matrices[f"hybrid_{name}"] = np.concatenate([matrices[name] * w_emb, raw_scaled * w_raw], axis=-1)
+        return matrices
+
     def fit(
         self,
         x: ArrayLike,
@@ -216,37 +510,42 @@ class TimestralClassifier:
         observation_mask: ArrayLike | None = None,
         timestamps: ArrayLike | None = None,
     ) -> "TimestralClassifier":
-        """Extract frozen embeddings and fit an exact LOO Ridge classifier."""
-        views = self.encoder.extract_feature_views(
-            context=x,
-            observation_mask=observation_mask,
-            bidirectional=self.bidirectional,
-            use_random_conv=self.use_random_conv,
-            batch_size=self.batch_size,
-            timestamps=timestamps,
-            global_norm=self.global_norm,
-        )
+        """Extract dense frozen embeddings and fit best linear or kernel LOO Ridge head."""
+        del timestamps  # preserved in signature for backward compatibility
+        self._qconvs = {}
+        self._scalers = {}
+        self._raw_conv = None
+        matrices = self._extract_candidate_matrices(x, observation_mask=observation_mask, fit=True)
 
-        candidates = ["last", "combined"] if self.representation_mode == "auto" else [self.representation_mode]
+        head_types = ["linear", "kernel"] if self.head == "auto" else [self.head]
         self.loo_scores_ = {}
         best_mode: str | None = None
-        best_head: LOORidgeClassifier | None = None
+        best_head: LOORidgeClassifier | LOOKernelRidgeClassifier | None = None
         best_key: tuple[float, float] | None = None
 
-        for mode in candidates:
-            head = LOORidgeClassifier(alphas=self.alphas, scoring=self.scoring)
-            head.fit(views[mode], y)
-            assert head.loo_accuracy_ is not None and head.loo_mse_ is not None and head.best_alpha_ is not None
-            self.loo_scores_[mode] = {
-                "loo_accuracy": head.loo_accuracy_,
-                "loo_mse": head.loo_mse_,
-                "best_alpha": head.best_alpha_,
-            }
-            key = (-head.loo_accuracy_, head.loo_mse_) if self.scoring == "accuracy" else (head.loo_mse_, -head.loo_accuracy_)
-            if best_key is None or key < best_key:
-                best_key = key
-                best_mode = mode
-                best_head = head
+        for feat_name, mat in matrices.items():
+            for h_type in head_types:
+                if h_type == "linear":
+                    clf: LOORidgeClassifier | LOOKernelRidgeClassifier = LOORidgeClassifier(
+                        alphas=self.alphas, scoring=self.scoring
+                    )
+                else:
+                    clf = LOOKernelRidgeClassifier(alphas=self.alphas, scoring=self.scoring)
+                clf.fit(mat, y)
+                assert clf.loo_accuracy_ is not None and clf.loo_mse_ is not None and clf.best_alpha_ is not None
+                tag = f"{feat_name}:{h_type}"
+                self.loo_scores_[tag] = {
+                    "loo_accuracy": clf.loo_accuracy_,
+                    "loo_mse": clf.loo_mse_,
+                    "best_alpha": clf.best_alpha_,
+                }
+                if isinstance(clf, LOOKernelRidgeClassifier) and clf.best_kernel_ is not None:
+                    self.loo_scores_[tag]["kernel"] = clf.best_kernel_  # type: ignore[assignment]
+                key = (-clf.loo_accuracy_, clf.loo_mse_) if self.scoring == "accuracy" else (clf.loo_mse_, -clf.loo_accuracy_)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_mode = tag
+                    best_head = clf
 
         self.selected_mode_ = best_mode
         self.head_ = best_head
@@ -256,20 +555,12 @@ class TimestralClassifier:
         self,
         x: ArrayLike,
         observation_mask: ArrayLike | None = None,
-        timestamps: ArrayLike | None = None,
     ) -> np.ndarray:
         if self.selected_mode_ is None or self.head_ is None:
             raise RuntimeError("TimestralClassifier must be fitted before calling predict")
-        return self.encoder.extract_features(
-            context=x,
-            observation_mask=observation_mask,
-            bidirectional=self.bidirectional,
-            layer_mode=self.selected_mode_,
-            use_random_conv=self.use_random_conv,
-            batch_size=self.batch_size,
-            timestamps=timestamps,
-            global_norm=self.global_norm,
-        )
+        feat_name = self.selected_mode_.split(":", 1)[0]
+        matrices = self._extract_candidate_matrices(x, observation_mask=observation_mask, fit=False)
+        return matrices[feat_name]
 
     def predict_proba(
         self,
@@ -278,7 +569,8 @@ class TimestralClassifier:
         timestamps: ArrayLike | None = None,
     ) -> np.ndarray:
         """Predict class probabilities shaped `(N, C)`."""
-        feats = self._transform_selected(x, observation_mask=observation_mask, timestamps=timestamps)
+        del timestamps
+        feats = self._transform_selected(x, observation_mask=observation_mask)
         assert self.head_ is not None
         return self.head_.predict_proba(feats)
 
@@ -289,7 +581,8 @@ class TimestralClassifier:
         timestamps: ArrayLike | None = None,
     ) -> np.ndarray:
         """Predict class labels shaped `(N,)`."""
-        feats = self._transform_selected(x, observation_mask=observation_mask, timestamps=timestamps)
+        del timestamps
+        feats = self._transform_selected(x, observation_mask=observation_mask)
         assert self.head_ is not None
         return self.head_.predict(feats)
 
@@ -315,8 +608,9 @@ class TimestralClassifier:
         test_timestamps: ArrayLike | None = None,
     ) -> ClassificationResult:
         """Fit on `(x_train, y_train)` and classify `x_test` in one call."""
-        self.fit(x_train, y_train, observation_mask=train_mask, timestamps=train_timestamps)
-        feats_test = self._transform_selected(x_test, observation_mask=test_mask, timestamps=test_timestamps)
+        del train_timestamps, test_timestamps
+        self.fit(x_train, y_train, observation_mask=train_mask)
+        feats_test = self._transform_selected(x_test, observation_mask=test_mask)
         assert self.head_ is not None and self.head_.classes_ is not None and self.selected_mode_ is not None
         probs = self.head_.predict_proba(feats_test)
         preds = self.head_.classes_[np.argmax(probs, axis=1)]

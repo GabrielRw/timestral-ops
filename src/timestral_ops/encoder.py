@@ -1,14 +1,15 @@
-"""Frozen patch representation extractor for Mistral Timestral."""
+"""Frozen patch representation extractor and GPU convolution poolers for Mistral Timestral."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
 import numpy as np
 import torch
-from torch import Tensor, nn
+import torch.nn.functional as F
+from torch import Tensor
 
 from timestral.forecaster import ArrayLike, pad_to_patch
 from timestral.loading import load_model
@@ -42,6 +43,32 @@ class EncoderOutput:
     scale: Tensor
 
 
+def _upsample_short_series(
+    x: np.ndarray,
+    mask: np.ndarray,
+    min_len: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Upsample short `(B, V, T)` series linearly to `min_len` while preserving gap masks."""
+    b, v, t = x.shape
+    if min_len <= t or t < 2:
+        return x, mask
+
+    src_grid = np.linspace(0.0, float(t - 1), t, dtype=np.float64)
+    dst_grid = np.linspace(0.0, float(t - 1), min_len, dtype=np.float64)
+    out_x = np.zeros((b, v, min_len), dtype=np.float32)
+    out_m = np.zeros((b, v, min_len), dtype=bool)
+
+    for bi in range(b):
+        for vi in range(v):
+            obs = mask[bi, vi] & np.isfinite(x[bi, vi])
+            if not np.any(obs):
+                continue
+            out_x[bi, vi] = np.interp(dst_grid, src_grid[obs], x[bi, vi, obs]).astype(np.float32)
+            nearest = np.rint(dst_grid).astype(np.int64)
+            out_m[bi, vi] = obs[np.clip(nearest, 0, t - 1)]
+    return out_x, out_m
+
+
 class RandomConvFeatureExtractor:
     """Deterministic lightweight 1D random convolution pooler over patch tokens.
 
@@ -66,7 +93,6 @@ class RandomConvFeatureExtractor:
         self.weights: list[np.ndarray] = []
         self.biases: list[np.ndarray] = []
         for k in kernel_sizes:
-            # Xavier style variance scaling with sparse channel mixing
             scale = float(1.0 / np.sqrt(in_channels * k))
             w = (rng.standard_normal((out_channels, in_channels, k)).astype(np.float32) * scale).astype(np.float32)
             b = rng.uniform(-0.1, 0.1, size=(out_channels,)).astype(np.float32)
@@ -81,13 +107,12 @@ class RandomConvFeatureExtractor:
 
         x_t = torch.from_numpy(np.asarray(embeddings, dtype=np.float32)).reshape(b * v, n, d)
         mask_t = torch.from_numpy(np.asarray(valid_mask, dtype=bool)).reshape(b * v, n)
-        # Zero out invalid patches prior to convolution
         x_t = x_t * mask_t.unsqueeze(-1).to(x_t.dtype)
-        x_seq = x_t.transpose(1, 2)  # (R, D, N)
+        x_seq = x_t.transpose(1, 2)
 
-        mask_f = mask_t.to(x_t.dtype).unsqueeze(1)  # (R, 1, N)
-        denom = mask_f.sum(dim=-1).clamp_min(1.0)  # (R, 1)
-        has_valid = mask_t.any(dim=-1, keepdim=True)  # (R, 1)
+        mask_f = mask_t.to(x_t.dtype).unsqueeze(1)
+        denom = mask_f.sum(dim=-1).clamp_min(1.0)
+        has_valid = mask_t.any(dim=-1, keepdim=True)
 
         parts: list[Tensor] = []
         with torch.no_grad():
@@ -95,8 +120,7 @@ class RandomConvFeatureExtractor:
                 w = torch.from_numpy(w_np)
                 bias = torch.from_numpy(b_np)
                 pad = k // 2
-                y = torch.nn.functional.conv1d(x_seq, w, bias=bias, padding=pad)
-                # PPV, mean, and max over valid patch positions only
+                y = F.conv1d(x_seq, w, bias=bias, padding=pad)
                 ppv = ((y > 0.0).to(y.dtype) * mask_f).sum(dim=-1) / denom
                 mean_val = (y * mask_f).sum(dim=-1) / denom
                 y_masked = y.masked_fill(~mask_t.unsqueeze(1), float("-inf"))
@@ -104,13 +128,289 @@ class RandomConvFeatureExtractor:
                 max_val = torch.where(has_valid, max_val, torch.zeros_like(max_val))
                 parts.extend([ppv, mean_val, max_val])
 
-        feats = torch.cat(parts, dim=-1).reshape(b, v, -1).cpu().numpy().astype(np.float32)
-        return feats
+        return torch.cat(parts, dim=-1).reshape(b, v, -1).cpu().numpy().astype(np.float32)
+
+
+class QuantileConvFeatureExtractor:
+    """Multi dilation 1D convolutions with training calibrated quantile PPV biases.
+
+    Applies seeded 1D convolutions across kernel sizes `(3, 5, 7)` and dilations
+    `(1, 2, 4)` directly on dense Timestral embeddings (on GPU when available),
+    calibrating quantile thresholds strictly on training activations.
+    """
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int = 64,
+        kernel_sizes: tuple[int, ...] = (3, 5, 7),
+        dilations: tuple[int, ...] = (1, 2, 4),
+        quantiles: tuple[float, ...] = (0.25, 0.50, 0.75),
+        seed: int = 42,
+    ) -> None:
+        self.in_channels = in_channels
+        self.out_channels = out_channels
+        self.kernel_sizes = kernel_sizes
+        self.dilations = dilations
+        self.quantiles = quantiles
+        self.seed = seed
+
+        rng = np.random.default_rng(seed)
+        self.specs: list[tuple[int, int, Tensor]] = []
+        for k in kernel_sizes:
+            for d in dilations:
+                scale = float(1.0 / np.sqrt(in_channels * k))
+                w = (rng.standard_normal((out_channels, in_channels, k)).astype(np.float32) * scale).astype(np.float32)
+                self.specs.append((k, d, torch.from_numpy(w)))
+        self.biases_: list[Tensor] = []
+
+    def _conv_activations(
+        self,
+        embeddings: Tensor,
+        valid_mask: Tensor,
+        k: int,
+        d: int,
+        w: Tensor,
+    ) -> Tensor:
+        eff_pad = (k - 1) * d // 2
+        if eff_pad * 2 >= embeddings.shape[-1] * 2:
+            d_use = 1
+            eff_pad = k // 2
+        else:
+            d_use = d
+        return F.conv1d(
+            embeddings,
+            w.to(device=embeddings.device, dtype=embeddings.dtype),
+            padding=eff_pad,
+            dilation=d_use,
+        )
+
+    @torch.inference_mode()
+    def fit(self, embeddings: np.ndarray | Tensor, valid_mask: np.ndarray | Tensor, device: str | torch.device = "cpu") -> "QuantileConvFeatureExtractor":
+        """Calibrate per channel quantile biases strictly from training embeddings."""
+        emb = torch.as_tensor(embeddings, dtype=torch.float32, device=device)
+        msk = torch.as_tensor(valid_mask, dtype=torch.bool, device=device)
+        b, v, n, d_in = emb.shape
+        x_seq = (emb * msk.unsqueeze(-1).to(emb.dtype)).reshape(b * v, n, d_in).transpose(1, 2)
+        m_flat = msk.reshape(b * v, n)
+        q_t = torch.tensor(self.quantiles, dtype=torch.float32, device=device)
+
+        self.biases_ = []
+        # Subsample up to 256 series for fast quantile calibration
+        if x_seq.shape[0] > 256:
+            idx = torch.linspace(0, x_seq.shape[0] - 1, 256, device=device).long()
+            x_cal = x_seq[idx]
+            m_cal = m_flat[idx]
+        else:
+            x_cal = x_seq
+            m_cal = m_flat
+
+        for k, dil, w in self.specs:
+            y = self._conv_activations(x_cal, m_cal, k, dil, w)  # (R, C, N)
+            # Flatten valid activations: (C, M)
+            y_perm = y.permute(1, 0, 2)[:, m_cal]
+            if y_perm.shape[1] == 0:
+                b_q = torch.zeros((len(self.quantiles), self.out_channels), dtype=torch.float32)
+            else:
+                b_q = torch.quantile(y_perm, q_t, dim=1).detach().cpu()
+            self.biases_.append(b_q)
+        return self
+
+    @torch.inference_mode()
+    def transform(
+        self,
+        embeddings: np.ndarray | Tensor,
+        valid_mask: np.ndarray | Tensor,
+        device: str | torch.device = "cpu",
+        batch_size: int = 128,
+    ) -> np.ndarray:
+        """Transform `(B, V, N, D)` embeddings into `(B, V, F)` quantile PPV + mean + max features."""
+        if not self.biases_:
+            raise RuntimeError("QuantileConvFeatureExtractor must be fitted before transform")
+        emb = torch.as_tensor(embeddings, dtype=torch.float32)
+        msk = torch.as_tensor(valid_mask, dtype=torch.bool)
+        b, v, n, d_in = emb.shape
+        out_chunks: list[np.ndarray] = []
+
+        for start in range(0, b, max(1, batch_size)):
+            end = min(b, start + max(1, batch_size))
+            be = emb[start:end].to(device)
+            bm = msk[start:end].to(device)
+            bs = end - start
+            x_seq = (be * bm.unsqueeze(-1).to(be.dtype)).reshape(bs * v, n, d_in).transpose(1, 2)
+            m_flat = bm.reshape(bs * v, n)
+            m_f = m_flat.to(be.dtype).unsqueeze(1)
+            denom = m_f.sum(dim=-1).clamp_min(1.0)
+            has_valid = m_flat.any(dim=-1, keepdim=True)
+
+            parts: list[Tensor] = []
+            for (k, dil, w), b_q_cpu in zip(self.specs, self.biases_):
+                y = self._conv_activations(x_seq, m_flat, k, dil, w)
+                b_q = b_q_cpu.to(device=device, dtype=y.dtype)
+                for qi in range(b_q.shape[0]):
+                    bias = b_q[qi].view(1, -1, 1)
+                    ppv = ((y > bias).to(y.dtype) * m_f).sum(dim=-1) / denom
+                    parts.append(ppv)
+                mean_val = (y * m_f).sum(dim=-1) / denom
+                y_masked = y.masked_fill(~m_flat.unsqueeze(1), float("-inf"))
+                max_val = y_masked.max(dim=-1).values
+                max_val = torch.where(has_valid, max_val, torch.zeros_like(max_val))
+                parts.extend([mean_val, max_val])
+
+            out_chunks.append(torch.cat(parts, dim=-1).reshape(bs, v, -1).cpu().numpy().astype(np.float32))
+        return np.concatenate(out_chunks, axis=0)
+
+
+class RawMultiScaleConvExtractor:
+    """MiniROCKET style sparse multi dilation 1D convolutions on raw and diff signals.
+
+    Runs entirely on PyTorch GPU/CPU with training calibrated quantile PPV biases
+    so the transparent `hybrid` preset captures sharp sub patch local patterns in
+    under a second across full UCR and UEA suites.
+    """
+
+    def __init__(
+        self,
+        n_kernels: int = 84,
+        n_dilations: int = 10,
+        quantiles: tuple[float, ...] = (0.20, 0.50, 0.80),
+        seed: int = 42,
+    ) -> None:
+        self.n_kernels = n_kernels
+        self.n_dilations = n_dilations
+        self.quantiles = quantiles
+        self.seed = seed
+
+        # Classic length 9 sparse {-1, +2} MiniROCKET kernel family (84 unique triples)
+        base_kernels: list[np.ndarray] = []
+        for i in range(9):
+            for j in range(i + 1, 9):
+                for k in range(j + 1, 9):
+                    w = np.full((9,), -1.0, dtype=np.float32)
+                    w[i] = 2.0
+                    w[j] = 2.0
+                    w[k] = 2.0
+                    base_kernels.append(w)
+        rng = np.random.default_rng(seed)
+        arr_k = np.stack(base_kernels, axis=0)
+        if n_kernels < len(arr_k):
+            pick = rng.choice(len(arr_k), size=n_kernels, replace=False)
+            arr_k = arr_k[pick]
+        self.kernel_weights = torch.from_numpy(arr_k).unsqueeze(1)  # (K, 1, 9)
+        self.dilations_: list[int] = []
+        self.biases_raw_: list[Tensor] = []
+        self.biases_diff_: list[Tensor] = []
+
+    def _standardize_and_diff(self, x: Tensor, m: Tensor) -> tuple[Tensor, Tensor]:
+        m_f = m.to(x.dtype)
+        cnt = m_f.sum(dim=-1, keepdim=True).clamp_min(1.0)
+        mean = (x * m_f).sum(dim=-1, keepdim=True) / cnt
+        var = (((x - mean) * m_f) ** 2).sum(dim=-1, keepdim=True) / cnt
+        std = var.sqrt().clamp_min(1e-5)
+        x_std = torch.where(m, (x - mean) / std, torch.zeros_like(x))
+        diff = torch.zeros_like(x_std)
+        diff[..., 1:] = x_std[..., 1:] - x_std[..., :-1]
+        return x_std, diff
+
+    def _choose_dilations(self, length: int) -> list[int]:
+        max_exp = math.log2(max(1.0, (length - 1) / 8.0))
+        exps = np.linspace(0.0, max_exp, self.n_dilations)
+        dils = sorted({max(1, int(round(2.0 ** e))) for e in exps})
+        return dils
+
+    @torch.inference_mode()
+    def fit(self, context: ArrayLike, observation_mask: ArrayLike | None = None, device: str | torch.device = "cpu") -> "RawMultiScaleConvExtractor":
+        x = torch.as_tensor(context, dtype=torch.float32, device=device)
+        if x.dim() == 2:
+            x = x[:, None, :]
+        m = torch.isfinite(x)
+        if observation_mask is not None:
+            m = m & torch.as_tensor(observation_mask, dtype=torch.bool, device=device).reshape(x.shape)
+        x = torch.where(m, x, torch.zeros_like(x))
+        b, v, t = x.shape
+        self.dilations_ = self._choose_dilations(t)
+
+        # Subsample up to 256 series for fast quantile calibration
+        if b > 256:
+            idx = torch.linspace(0, b - 1, 256, device=device).long()
+            x_cal = x[idx]
+            m_cal = m[idx]
+        else:
+            x_cal = x
+            m_cal = m
+        x_std, x_diff = self._standardize_and_diff(x_cal, m_cal)
+        w = self.kernel_weights.to(device=device, dtype=torch.float32)
+        q_t = torch.tensor(self.quantiles, dtype=torch.float32, device=device)
+
+        self.biases_raw_ = []
+        self.biases_diff_ = []
+        for dil in self.dilations_:
+            pad = 4 * dil
+            xs_flat = x_std.reshape(-1, 1, t)
+            xd_flat = x_diff.reshape(-1, 1, t)
+            yr = F.conv1d(xs_flat, w, padding=pad, dilation=dil)  # (R, K, T)
+            yd = F.conv1d(xd_flat, w, padding=pad, dilation=dil)
+            # Sample across batch and time for each kernel channel
+            br = torch.quantile(yr.permute(1, 0, 2).reshape(w.shape[0], -1), q_t, dim=1).detach().cpu()
+            bd = torch.quantile(yd.permute(1, 0, 2).reshape(w.shape[0], -1), q_t, dim=1).detach().cpu()
+            self.biases_raw_.append(br)
+            self.biases_diff_.append(bd)
+        return self
+
+    @torch.inference_mode()
+    def transform(
+        self,
+        context: ArrayLike,
+        observation_mask: ArrayLike | None = None,
+        device: str | torch.device = "cpu",
+        batch_size: int = 128,
+    ) -> np.ndarray:
+        if not self.dilations_:
+            raise RuntimeError("RawMultiScaleConvExtractor must be fitted before transform")
+        x_all = torch.as_tensor(context, dtype=torch.float32)
+        if x_all.dim() == 2:
+            x_all = x_all[:, None, :]
+        m_all = torch.isfinite(x_all)
+        if observation_mask is not None:
+            m_all = m_all & torch.as_tensor(observation_mask, dtype=torch.bool).reshape(x_all.shape)
+        x_all = torch.where(m_all, x_all, torch.zeros_like(x_all))
+
+        b, v, t = x_all.shape
+        w = self.kernel_weights.to(device=device, dtype=torch.float32)
+        chunks: list[np.ndarray] = []
+
+        for start in range(0, b, max(1, batch_size)):
+            end = min(b, start + max(1, batch_size))
+            bx = x_all[start:end].to(device)
+            bm = m_all[start:end].to(device)
+            bs = end - start
+            x_std, x_diff = self._standardize_and_diff(bx, bm)
+            xs_flat = x_std.reshape(bs * v, 1, t)
+            xd_flat = x_diff.reshape(bs * v, 1, t)
+            parts: list[Tensor] = []
+
+            for dil, br_cpu, bd_cpu in zip(self.dilations_, self.biases_raw_, self.biases_diff_):
+                pad = 4 * dil
+                yr = F.conv1d(xs_flat, w, padding=pad, dilation=dil)
+                yd = F.conv1d(xd_flat, w, padding=pad, dilation=dil)
+                br = br_cpu.to(device=device, dtype=yr.dtype)
+                bd = bd_cpu.to(device=device, dtype=yd.dtype)
+                for qi in range(br.shape[0]):
+                    parts.append((yr > br[qi].view(1, -1, 1)).to(yr.dtype).mean(dim=-1))
+                    parts.append((yd > bd[qi].view(1, -1, 1)).to(yd.dtype).mean(dim=-1))
+                parts.append(yr.amax(dim=-1))
+                parts.append(yd.amax(dim=-1))
+
+            chunks.append(torch.cat(parts, dim=-1).reshape(bs, -1).cpu().numpy().astype(np.float32))
+        return np.concatenate(chunks, axis=0)
+
+
+import math  # noqa: E402
 
 
 def _pool_patch_embeddings(embeddings: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
     """Summarize `(B, V, N, D)` patch tokens with masked mean, max, std, and last valid."""
-    b, v, n, d = embeddings.shape
+    b, v, n, _ = embeddings.shape
     mask_f = valid_mask[..., None].astype(np.float32)
     counts = np.maximum(mask_f.sum(axis=2), 1.0)
     has_valid = valid_mask.any(axis=2, keepdims=True)
@@ -123,7 +423,6 @@ def _pool_patch_embeddings(embeddings: np.ndarray, valid_mask: np.ndarray) -> np
     max_pool = masked_for_max.max(axis=2)
     max_pool = np.where(has_valid, max_pool, 0.0)
 
-    # Index of the final valid patch along axis 2
     idx_grid = np.arange(n, dtype=np.int64)[None, None, :]
     last_idx = np.where(valid_mask, idx_grid, 0).max(axis=2)
     batch_idx = np.arange(b)[:, None]
@@ -135,11 +434,11 @@ def _pool_patch_embeddings(embeddings: np.ndarray, valid_mask: np.ndarray) -> np
 
 
 class TimestralEncoder:
-    """Extract frozen causal or bidirectional patch representations from Timestral.
+    """Extract frozen causal, bidirectional, or dense dual causal patch representations.
 
     Supports single or multi layer extraction, native `NaN` missing value masks,
-    multivariate cross channel attention, and optional continuous float timestamps
-    forwarded directly to Timestral's `SinCosRoPE` layer.
+    multivariate cross channel attention, shifted dense patching, and optional
+    continuous float timestamps forwarded directly to Timestral's `SinCosRoPE`.
     """
 
     def __init__(
@@ -268,7 +567,6 @@ class TimestralEncoder:
         else:
             ts_pad = ts
 
-        # Convert raw timestamps into patch scaled continuous positions
         patch_ts = ts_pad.unflatten(-1, (n_patches, self.patch_size)).mean(dim=-1) / (step * self.patch_size)
         patch_ts_r = patch_ts.repeat_interleave(variates, dim=0)
         row_idx = torch.arange(r, device=self.device)
@@ -301,11 +599,7 @@ class TimestralEncoder:
         timestamps: ArrayLike | None = None,
         global_norm: bool = False,
     ) -> EncoderOutput:
-        """Run the Timestral Transformer stack and return patch level hidden states.
-
-        Note: the final Transformer layer output passes through `out_norm`, while
-        intermediate layer outputs are captured straight after their residual block.
-        """
+        """Run the Timestral Transformer stack and return patch level hidden states."""
         x_pad, mask_pad, pad_len = self._prepare_inputs(context, observation_mask)
         b, v, t_pad = x_pad.shape
         orig_len = t_pad - pad_len
@@ -373,13 +667,173 @@ class TimestralEncoder:
             scale=scale.reshape(b, v, t_pad),
         )
 
+    def _encode_shifted_single_dir(
+        self,
+        x_np: np.ndarray,
+        m_np: np.ndarray,
+        shifts: tuple[int, ...],
+        bidirectional: bool,
+        global_norm: bool,
+        layers: Sequence[int],
+        batch_size: int = 32,
+    ) -> tuple[dict[int, Tensor], Tensor]:
+        """Run batched multi offset left padded passes and interleave tokens chronologically."""
+        b, v, t = x_np.shape
+        ps = self.patch_size
+        valid_shifts = tuple(s for s in shifts if 0 <= s < ps) or (0,)
+        k = len(valid_shifts)
+
+        max_needed = t + max(valid_shifts)
+        t_pad = int(math.ceil(max_needed / ps) * ps)
+        n_patches = t_pad // ps
+
+        # Build chronological ordering of (shift_idx, patch_idx) by patch center coordinate
+        slots: list[tuple[float, int, int]] = []
+        for s_idx, s in enumerate(valid_shifts):
+            for p_idx in range(n_patches):
+                center = (p_idx + 0.5) * ps - s
+                if 0.0 <= center <= float(t):
+                    slots.append((center, s_idx, p_idx))
+        if not slots:
+            slots = [(0.0, 0, 0)]
+        slots.sort(key=lambda item: (item[0], item[1]))
+        s_order = torch.tensor([item[1] for item in slots], dtype=torch.long)
+        p_order = torch.tensor([item[2] for item in slots], dtype=torch.long)
+
+        layer_acc: dict[int, list[Tensor]] = {idx: [] for idx in layers}
+        valid_acc: list[Tensor] = []
+
+        step = max(1, batch_size // k)
+        for start in range(0, b, step):
+            end = min(b, start + step)
+            bs = end - start
+            bx = x_np[start:end]
+            bm = m_np[start:end]
+
+            packed_x = np.zeros((bs * k, v, t_pad), dtype=np.float32)
+            packed_m = np.zeros((bs * k, v, t_pad), dtype=bool)
+            for s_idx, s in enumerate(valid_shifts):
+                packed_x[s_idx * bs : (s_idx + 1) * bs, :, s : s + t] = bx
+                packed_m[s_idx * bs : (s_idx + 1) * bs, :, s : s + t] = bm
+
+            enc = self.encode(
+                packed_x,
+                observation_mask=packed_m,
+                bidirectional=bidirectional,
+                layers=layers,
+                global_norm=global_norm,
+            )
+            valid_k = enc.patch_valid_mask.reshape(k, bs, v, n_patches)
+            valid_dense = valid_k[s_order, :, :, p_order].permute(1, 2, 0).detach().cpu()  # (bs, v, n_dense)
+            valid_acc.append(valid_dense)
+
+            for idx in layers:
+                emb_k = enc.layer_embeddings[idx].reshape(k, bs, v, n_patches, self.d_model)
+                emb_dense = emb_k[s_order, :, :, p_order, :].permute(1, 2, 0, 3).detach().cpu()  # (bs, v, n_dense, D)
+                layer_acc[idx].append(emb_dense)
+
+        return (
+            {idx: torch.cat(chunks, dim=0) for idx, chunks in layer_acc.items()},
+            torch.cat(valid_acc, dim=0),
+        )
+
+    def encode_dense(
+        self,
+        context: ArrayLike,
+        observation_mask: ArrayLike | None = None,
+        encoding_mode: Literal["dual_causal", "causal", "bidirectional"] = "dual_causal",
+        shifts: tuple[int, ...] = (0, 8, 16, 24),
+        min_series_len: int = 128,
+        layers: Sequence[int] | str = (-1,),
+        global_norm: bool | None = None,
+        batch_size: int = 32,
+    ) -> tuple[dict[int, Tensor], Tensor]:
+        """Extract dense shifted Timestral embeddings (dual causal, causal, or bidirectional).
+
+        In `dual_causal` mode, runs strictly in distribution causal encoding on both
+        forward and time reversed sequences, keeping every layer inside Timestral's
+        pretrained causal attention distribution and concatenating `[h_fwd, h_bwd]`.
+        """
+        if encoding_mode not in ("dual_causal", "causal", "bidirectional"):
+            raise ValueError(f"Unknown encoding_mode: {encoding_mode!r}")
+
+        x_np = np.asarray(context, dtype=np.float32)
+        if x_np.ndim == 1:
+            x_np = x_np[None, None, :]
+        elif x_np.ndim == 2:
+            x_np = x_np[:, None, :]
+        m_np = np.isfinite(x_np)
+        if observation_mask is not None:
+            m_np = m_np & np.asarray(observation_mask, dtype=bool).reshape(x_np.shape)
+        x_np = np.where(m_np, x_np, 0.0).astype(np.float32)
+
+        x_np, m_np = _upsample_short_series(x_np, m_np, min_len=min_series_len)
+        resolved_layers, _ = self._resolve_layers(layers)
+
+        if encoding_mode == "bidirectional":
+            use_gn = True if global_norm is None else global_norm
+            return self._encode_shifted_single_dir(
+                x_np, m_np, shifts=shifts, bidirectional=True, global_norm=use_gn,
+                layers=resolved_layers, batch_size=batch_size,
+            )
+
+        use_gn = False if global_norm is None else global_norm
+        fwd_layers, fwd_valid = self._encode_shifted_single_dir(
+            x_np, m_np, shifts=shifts, bidirectional=False, global_norm=use_gn,
+            layers=resolved_layers, batch_size=batch_size,
+        )
+        if encoding_mode == "causal":
+            return fwd_layers, fwd_valid
+
+        # Reverse along time, encode causally in distribution, flip token sequence back
+        x_rev = np.ascontiguousarray(x_np[:, :, ::-1])
+        m_rev = np.ascontiguousarray(m_np[:, :, ::-1])
+        bwd_layers, bwd_valid = self._encode_shifted_single_dir(
+            x_rev, m_rev, shifts=shifts, bidirectional=False, global_norm=use_gn,
+            layers=resolved_layers, batch_size=batch_size,
+        )
+        combined_valid = fwd_valid | torch.flip(bwd_valid, dims=[2])
+        dual_layers = {
+            idx: torch.cat([fwd_layers[idx], torch.flip(bwd_layers[idx], dims=[2])], dim=-1)
+            for idx in resolved_layers
+        }
+        return dual_layers, combined_valid
+
     def _combined_layer_indices(self) -> list[int]:
         if self.num_layers == 1:
             return [0]
         if self.num_layers == 2:
             return [0, 1]
-        mid = self.num_layers // 2
-        return [mid, self.num_layers - 1]
+        return [self.num_layers // 2, self.num_layers - 1]
+
+    def extract_dense_views(
+        self,
+        context: ArrayLike,
+        observation_mask: ArrayLike | None = None,
+        encoding_mode: Literal["dual_causal", "causal", "bidirectional"] = "dual_causal",
+        shifts: tuple[int, ...] = (0, 8, 16, 24),
+        min_series_len: int = 128,
+        batch_size: int = 32,
+        global_norm: bool | None = None,
+    ) -> tuple[dict[str, Tensor], Tensor]:
+        """Return dense sequence tensors for `last` and `combined` views plus valid mask."""
+        comb_layers = self._combined_layer_indices()
+        final_idx = self.num_layers - 1
+        layer_dict, valid = self.encode_dense(
+            context=context,
+            observation_mask=observation_mask,
+            encoding_mode=encoding_mode,
+            shifts=shifts,
+            min_series_len=min_series_len,
+            layers=comb_layers,
+            global_norm=global_norm,
+            batch_size=batch_size,
+        )
+        last_seq = layer_dict[final_idx]
+        if len(comb_layers) == 1:
+            return {"last": last_seq, "combined": last_seq}, valid
+        early_seq = layer_dict[comb_layers[0]]
+        return {"last": last_seq, "combined": torch.cat([early_seq, last_seq], dim=-1)}, valid
 
     def extract_feature_views(
         self,
@@ -393,7 +847,7 @@ class TimestralEncoder:
         random_conv_channels: int = 64,
         seed: int = 42,
     ) -> dict[str, np.ndarray]:
-        """Extract both `last` and `combined` pooled feature views in one forward pass."""
+        """Extract v0.1 style pooled `last` and `combined` feature views in one pass."""
         x_np = np.asarray(context, dtype=np.float32)
         if x_np.ndim == 1:
             x_np = x_np[None, None]
@@ -439,7 +893,6 @@ class TimestralEncoder:
             if len(comb_layers) == 1:
                 comb_chunks.append(last_feat)
             else:
-                # Average selected layers before pooling, then keep final layer features too
                 early_emb = enc.layer_embeddings[comb_layers[0]].detach().cpu().numpy().astype(np.float32)
                 early_parts = [_pool_patch_embeddings(early_emb, valid)]
                 if rand_conv is not None:

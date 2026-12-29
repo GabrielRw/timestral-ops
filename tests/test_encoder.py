@@ -79,3 +79,25 @@ def test_random_conv_extractor_deterministic_and_masked() -> None:
     assert f1.shape == (4, 2, 8 * 3 * 3)
     assert np.allclose(f1, f2)
     assert np.isfinite(f1).all()
+
+
+def test_encode_dense_dual_causal_and_shifts(encoder: TimestralEncoder) -> None:
+    rng = np.random.default_rng(17)
+    # Short series (length 48) upsamples to min_series_len=128 cleanly
+    x = rng.standard_normal((2, 2, 48)).astype(np.float32)
+    x[0, 1, 10:18] = np.nan
+
+    layer_dict, valid = encoder.encode_dense(
+        x,
+        encoding_mode="dual_causal",
+        shifts=(0, 8, 16, 24),
+        min_series_len=128,
+        layers=(-1,),
+    )
+    last_idx = encoder.num_layers - 1
+    emb = layer_dict[last_idx]
+    assert emb.shape[0] == 2 and emb.shape[1] == 2
+    assert emb.shape[2] >= 12  # dense stride 8 tokens across 128 steps
+    assert emb.shape[3] == encoder.d_model * 2  # [h_fwd, h_bwd]
+    assert valid.shape == emb.shape[:3]
+    assert torch.isfinite(emb).all()
