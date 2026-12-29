@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/timestral_icon.svg" alt="Mistral Timestral icon" width="68" height="68">
+  <img src="assets/timestral_ops_logo.png" alt="timestral-ops bidirectional two headed pixel cat logo" width="148">
 </p>
 
 <h1 align="center">timestral-ops</h1>
@@ -268,4 +268,4 @@ python scripts/generate_assets.py
 
 ## License and Attribution
 
-Licensed under Apache License 2.0. See [LICENSE](LICENSE) for full terms. Builds exclusively on `mistralai/timestral` (Apache 2.0 code, Modified MIT weights) and does not bundle code or weights from `EDF-Lab/ts-icl`. The `Timestral` icon (`assets/timestral_icon.svg`) is sourced from official Mistral AI brand assets (`https://mistral.ai/fr/brand/`).
+Licensed under Apache License 2.0. See [LICENSE](LICENSE) for full terms. Builds exclusively on `mistralai/timestral` (Apache 2.0 code, Modified MIT weights) and does not bundle code or weights from `EDF-Lab/ts-icl`.
