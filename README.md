@@ -164,32 +164,28 @@ You can also evaluate on any real CSV telemetry column (comma or semicolon delim
 python benchmarks/imputation_benchmark.py --model mistralai/Timestral-28M --csv path/to/data.csv --column Temperature --downsample 180
 ```
 
-## Publish as a Standalone Repository and Run Colab GPU Benchmarks
+## Standard Public Benchmarks and Google Colab GPU Notebook
 
-This directory is self contained and ready to push as its own GitHub repository:
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/GabrielRw/timestral-icl/blob/main/notebooks/colab_benchmarks.ipynb)
 
-```bash
-cd timestral-icl
-git remote add origin https://github.com/<your-username>/timestral-icl.git
-git push -u origin main
-```
+Repository URL: `https://github.com/GabrielRw/timestral-icl`
 
-Then open [notebooks/colab_benchmarks.ipynb](notebooks/colab_benchmarks.ipynb) in Google Colab with an L4, A100, or H100 runtime (included with Google AI Ultra). The notebook runs:
+Open [notebooks/colab_benchmarks.ipynb](notebooks/colab_benchmarks.ipynb) in Google Colab with an L4, A100, or H100 runtime (included with Google AI Ultra). The notebook evaluates three standard public ML suites on identical splits:
 
-1. Head to head UCR Archive classification across `Timestral-5M`, `Timestral-28M` (optional `Timestral-123M` and full dataset toggle), `MiniROCKET`, and optional `TS-ICL v2` on identical splits, reporting mean accuracy, mean rank, CSV export, and summary chart.
-2. Public `ETTh1.csv` imputation evaluation with strict chronological train/test separation (first 75% train, final 25% held out test).
-3. GPU training of `BidirectionalTimestralLoRA` on the `ETTh1` training split with mixed precision (`bfloat16` / `float16`), comparing linear interpolation, forward only `Timestral`, zero shot bidirectional fusion, optional `TS-ICL v2`, and the trained LoRA adapter.
+1. **Suite 1 (`UCR`, 20 classic univariate datasets)**: `GunPoint`, `Coffee`, `ECG200`, `ECG5000`, `FordA`, `Wafer`, `ItalyPowerDemand`, `TwoLeadECG`, `SyntheticControl`, `Trace`, `ArrowHead`, `Plane`, `Beef`, `MoteStrain`, `SwedishLeaf`, `Strawberry`, `CBF`, `FaceFour`, `Lightning7`, and `OliveOil`, comparing `Timestral-5M`, `Timestral-28M` (optional `Timestral-123M`), `MiniROCKET`, and optional `TS-ICL v2` with mean accuracy, mean rank, CSV export, and chart.
+2. **Suite 2 (`UEA`, 8 classic multivariate datasets)**: `BasicMotions`, `Epilepsy`, `NATOPS`, `RacketSports`, `ArticularyWordRecognition`, `ERing`, `Libras`, and `UWaveGestureLibrary`, evaluating native cross variate attention against `MiniROCKET`.
+3. **Suite 3 (`ETT`, all 4 datasets: `ETTh1`, `ETTh2`, `ETTm1`, `ETTm2`)**: strict chronological 75% train and 25% held out test split on the `OT` target, GPU training of `BidirectionalTimestralLoRA` (`Timestral-5M`) on the training splits only, and evaluation against Linear Interpolation, Forward Only `Timestral-5M`, Zero Shot Bidirectional `TimestralImputer`, and optional `TS-ICL v2` across block lengths 16, 32, and 64.
 
-Standalone CLI for UCR benchmarks:
+Standalone CLI for UCR and UEA benchmarks:
 
 ```bash
-python benchmarks/ucr_classification.py --models mistralai/Timestral-5M mistralai/Timestral-28M --device cuda --output-json results/ucr.json
+python benchmarks/ucr_classification.py --suite both --models mistralai/Timestral-5M mistralai/Timestral-28M --device cuda --output-json results/archive.json
 ```
 
 ## Honest Limitations
 
 * **Fixed patch grid vs continuous neural field encoders**: `Timestral` operates on discrete patches (`patch_size = 32`). Passing continuous float timestamps into `SinCosRoPE` adjusts relative patch positions smoothly, but cannot resolve arbitrary sub patch asynchronous timestamps natively the way a Perceiver style continuous model like `EDF-Lab/ts-icl` can without full pretraining.
-* **Pending head to head GPU comparisons**: Local CPU benchmarks cover real cold storage and HVAC datasets (`Timestral-5M` and `Timestral-28M` only). Public UCR Archive classification comparisons against `MiniROCKET` and `TS-ICL v2` plus GPU trained `BidirectionalTimestralLoRA` results on `ETTh1` should be generated with [notebooks/colab_benchmarks.ipynb](notebooks/colab_benchmarks.ipynb) and added honestly alongside every baseline win or loss.
+* **Pending head to head GPU comparisons**: Local CPU benchmarks cover real cold storage and HVAC datasets (`Timestral-5M` and `Timestral-28M` only). Public UCR, UEA, and full ETT comparisons against `MiniROCKET` and `TS-ICL v2` plus GPU trained `BidirectionalTimestralLoRA` results should be generated with [notebooks/colab_benchmarks.ipynb](notebooks/colab_benchmarks.ipynb) and added honestly alongside every baseline win or loss.
 * **License distinction**: This repository is licensed under Apache License 2.0 and builds exclusively on `mistralai/timestral` (Apache 2.0 code, Modified MIT weights). It does not bundle code or weights from `EDF-Lab/ts-icl`.
 
 ## License

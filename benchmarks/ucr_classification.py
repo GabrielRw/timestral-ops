@@ -1,4 +1,4 @@
-"""Reproducible UCR Time Series Classification Archive benchmark for Timestral."""
+"""Reproducible UCR (univariate) and UEA (multivariate) benchmarks for Timestral."""
 
 from __future__ import annotations
 
@@ -17,22 +17,43 @@ DEFAULT_UCR_DATASETS = [
     "GunPoint",
     "Coffee",
     "ECG200",
+    "ECG5000",
+    "FordA",
+    "Wafer",
     "ItalyPowerDemand",
-    "Trace",
-    "Beef",
-    "SyntheticControl",
     "TwoLeadECG",
+    "SyntheticControl",
+    "Trace",
     "ArrowHead",
     "Plane",
+    "Beef",
+    "MoteStrain",
+    "SwedishLeaf",
+    "Strawberry",
+    "CBF",
+    "FaceFour",
+    "Lightning7",
+    "OliveOil",
+]
+
+DEFAULT_UEA_DATASETS = [
+    "BasicMotions",
+    "Epilepsy",
+    "NATOPS",
+    "RacketSports",
+    "ArticularyWordRecognition",
+    "ERing",
+    "Libras",
+    "UWaveGestureLibrary",
 ]
 
 
-def _load_ucr_dataset(name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _load_archive_dataset(name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     try:
         from aeon.datasets import load_classification
     except ImportError as exc:
         raise SystemExit(
-            "The 'aeon' package is required for UCR benchmarks. "
+            "The 'aeon' package is required for UCR and UEA benchmarks. "
             "Install it with: pip install 'timestral-icl[benchmarks]'"
         ) from exc
 
@@ -47,21 +68,37 @@ def _load_ucr_dataset(name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np
 
 
 def _format_markdown_table(rows: Sequence[dict]) -> str:
-    header = "| Model | Dataset | Train / Test | Mode | LOO Acc | Test Acc | Seconds |"
-    sep = "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
+    header = "| Suite | Model | Dataset | Train / Test | Mode | LOO Acc | Test Acc | Seconds |"
+    sep = "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
     lines = [header, sep]
     for r in rows:
+        if "error" in r:
+            lines.append(f"| {r['suite']} | {r['model']} | {r['dataset']} | ERR | ERR | N/A | N/A | 0.00 |")
+            continue
         lines.append(
-            f"| {r['model']} | {r['dataset']} | {r['n_train']} / {r['n_test']} "
+            f"| {r['suite']} | {r['model']} | {r['dataset']} | {r['n_train']} / {r['n_test']} "
             f"| {r['selected_mode']} | {r['loo_accuracy']:.4f} "
             f"| {r['test_accuracy']:.4f} | {r['elapsed_s']:.2f} |"
         )
     return "\n".join(lines)
 
 
+def _resolve_suite_datasets(suite: str, explicit: Sequence[str] | None) -> list[tuple[str, str]]:
+    if explicit:
+        label = suite if suite in ("ucr", "uea") else "custom"
+        return [(label, ds) for ds in explicit]
+    pairs: list[tuple[str, str]] = []
+    if suite in ("ucr", "both"):
+        pairs.extend(("ucr", ds) for ds in DEFAULT_UCR_DATASETS)
+    if suite in ("uea", "both"):
+        pairs.extend(("uea", ds) for ds in DEFAULT_UEA_DATASETS)
+    return pairs
+
+
 def run_benchmark(
     models: Sequence[str],
-    datasets: Sequence[str],
+    datasets: Sequence[str] | None = None,
+    suite: str = "ucr",
     mode: str = "auto",
     device: str = "cpu",
     bidirectional: bool = True,
@@ -69,6 +106,7 @@ def run_benchmark(
     batch_size: int = 32,
     local_files_only: bool = False,
 ) -> list[dict]:
+    suite_pairs = _resolve_suite_datasets(suite, datasets)
     results: list[dict] = []
     for model_id in models:
         clf = TimestralClassifier.from_pretrained(
@@ -80,36 +118,48 @@ def run_benchmark(
             use_random_conv=use_random_conv,
             batch_size=batch_size,
         )
-        for ds_name in datasets:
-            x_train, y_train, x_test, y_test = _load_ucr_dataset(ds_name)
-            t0 = time.perf_counter()
-            res = clf.classify(x_train, y_train, x_test)
-            elapsed = time.perf_counter() - t0
-            test_acc = float(np.mean(res.predictions == y_test))
-            loo_acc = float(res.loo_scores[res.selected_mode]["loo_accuracy"])
-            row = {
-                "model": model_id,
-                "dataset": ds_name,
-                "n_train": int(len(y_train)),
-                "n_test": int(len(y_test)),
-                "mode_requested": mode,
-                "selected_mode": res.selected_mode,
-                "loo_accuracy": loo_acc,
-                "test_accuracy": test_acc,
-                "loo_scores": res.loo_scores,
-                "elapsed_s": elapsed,
-            }
+        for suite_name, ds_name in suite_pairs:
+            try:
+                x_train, y_train, x_test, y_test = _load_archive_dataset(ds_name)
+                t0 = time.perf_counter()
+                res = clf.classify(x_train, y_train, x_test)
+                elapsed = time.perf_counter() - t0
+                test_acc = float(np.mean(res.predictions == y_test))
+                loo_acc = float(res.loo_scores[res.selected_mode]["loo_accuracy"])
+                row = {
+                    "suite": suite_name,
+                    "model": model_id,
+                    "dataset": ds_name,
+                    "n_train": int(len(y_train)),
+                    "n_test": int(len(y_test)),
+                    "mode_requested": mode,
+                    "selected_mode": res.selected_mode,
+                    "loo_accuracy": loo_acc,
+                    "test_accuracy": test_acc,
+                    "loo_scores": res.loo_scores,
+                    "elapsed_s": elapsed,
+                }
+                print(
+                    f"[{suite_name}][{model_id}] {ds_name}: acc={test_acc:.4f} "
+                    f"(LOO={loo_acc:.4f}, mode={res.selected_mode}, {elapsed:.2f}s)",
+                    file=sys.stderr,
+                )
+            except Exception as exc:
+                row = {
+                    "suite": suite_name,
+                    "model": model_id,
+                    "dataset": ds_name,
+                    "error": str(exc),
+                }
+                print(f"[{suite_name}][{model_id}] {ds_name}: SKIPPED ({exc})", file=sys.stderr)
             results.append(row)
-            print(
-                f"[{model_id}] {ds_name}: acc={test_acc:.4f} "
-                f"(LOO={loo_acc:.4f}, mode={res.selected_mode}, {elapsed:.2f}s)",
-                file=sys.stderr,
-            )
     return results
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Benchmark frozen Timestral classification on UCR datasets.")
+    parser = argparse.ArgumentParser(
+        description="Benchmark frozen Timestral classification on UCR and UEA archive datasets."
+    )
     parser.add_argument(
         "--models",
         nargs="+",
@@ -117,10 +167,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="One or more Hugging Face model ids or local directories.",
     )
     parser.add_argument(
+        "--suite",
+        choices=["ucr", "uea", "both"],
+        default="ucr",
+        help="Benchmark suite to run when --datasets is omitted.",
+    )
+    parser.add_argument(
         "--datasets",
         nargs="+",
-        default=DEFAULT_UCR_DATASETS,
-        help="UCR Archive dataset names to evaluate.",
+        default=None,
+        help="Optional explicit list of UCR or UEA dataset names.",
     )
     parser.add_argument("--mode", choices=["auto", "last", "combined"], default="auto")
     parser.add_argument("--device", default="cpu")
@@ -134,6 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rows = run_benchmark(
         models=args.models,
         datasets=args.datasets,
+        suite=args.suite,
         mode=args.mode,
         device=args.device,
         bidirectional=not args.causal,
