@@ -287,51 +287,36 @@ def build_comparison_svg(out_path: Path) -> None:
 
 
 def build_a100_benchmarks_svg(out_path: Path) -> None:
-    """Generate assets/benchmarks_a100.svg from verified A100 GPU benchmark results."""
-    # Exact verified A100 results
+    """Generate timestral-ops branded assets/benchmarks_a100.svg from verified A100 results."""
     block_lens = [16, 32, 64]
     series = [
         ("Linear", [1.5728, 1.7485, 2.2175], GRAY_BAR),
         ("Timestral-5M Forward", [1.6086, 1.7132, 2.4123], BLUE_SOFT),
-        ("Timestral-5M Bidirectional", [0.8973, 1.1994, 1.6827], ORANGE),
+        ("timestral-ops (5M Bidir)", [0.8973, 1.1994, 1.6827], ORANGE),
         ("TS-ICL-v2 (39M, non comm.)", [0.7345, 1.0168, 1.6355], BLUE),
     ]
 
-    px0, py0, pw, ph = 86.0, 152.0, 472.0, 224.0
+    px0, py0, pw, ph = 86.0, 172.0, 472.0, 192.0
     max_mae = 2.8
 
     svg = [
-        f'<svg width="1200" height="444" viewBox="0 0 1200 444" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="{FONT_SANS}">',
-        f'  <rect width="1200" height="444" rx="18" fill="{BG_CANVAS}" stroke="{BORDER}" stroke-width="1.5"/>',
-        f'  <text x="40" y="46" font-size="25" font-weight="750" fill="{INK}">Verified A100 GPU Benchmarks (NVIDIA A100 40GB)</text>',
-        f'  <text x="40" y="70" font-size="13.5" fill="{SLATE}">Head to head on identical public splits: Full ETT suite (ETTh1, ETTh2, ETTm1, ETTm2) and UCR Archive (18 datasets).</text>',
+        f'<svg width="1200" height="456" viewBox="0 0 1200 456" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="{FONT_SANS}">',
+        f'  <rect width="1200" height="456" rx="18" fill="{BG_CANVAS}" stroke="{BORDER}" stroke-width="1.5"/>',
+        f'  <text x="40" y="46" font-size="25" font-weight="750" fill="{INK}">timestral-ops v0.2: Verified A100 GPU Benchmarks</text>',
+        f'  <text x="40" y="70" font-size="13.5" fill="{SLATE}">NVIDIA A100 40GB on identical public splits: Full ETT (4 datasets), UCR_18 (18 datasets), and UEA (8 multivariate datasets).</text>',
         '',
         '  <!-- LEFT PANEL: Full ETT Imputation MAE -->',
-        f'  <rect x="36" y="88" width="548" height="332" rx="14" fill="{BG_CARD}" stroke="{BORDER}" stroke-width="1.5"/>',
-        f'  <text x="58" y="116" font-size="15.5" font-weight="700" fill="{INK}">Full ETT Imputation MAE (lower is better)</text>',
-    ]
-
-    # Top legend inside left panel (two clean rows of two items)
-    leg_coords = [(58, 136), (170, 136), (332, 136), (58, 156)]
-    for idx, (label, _, color) in enumerate(series):
-        lx, ly = leg_coords[idx]
-        if idx == 3:
-            lx, ly = 212, 136
-        # Cleaner single row? Wait use two tidy rows at y=132 and y=148 with plot shifted to y=166
-    # Redefine left panel geometry cleanly for two-row legend
-    py0, ph = 172.0, 192.0
-    svg = svg[:-1]
-    svg.extend([
+        f'  <rect x="36" y="88" width="548" height="344" rx="14" fill="{BG_CARD}" stroke="{BORDER}" stroke-width="1.5"/>',
         f'  <text x="58" y="114" font-size="15.5" font-weight="700" fill="{INK}">Full ETT Imputation MAE (lower is better)</text>',
         f'  <rect x="58" y="128" width="11" height="11" rx="2.5" fill="{GRAY_BAR}"/>',
         f'  <text x="74" y="138" font-size="11.2" fill="{SLATE}">Linear</text>',
         f'  <rect x="148" y="128" width="11" height="11" rx="2.5" fill="{BLUE_SOFT}"/>',
         f'  <text x="164" y="138" font-size="11.2" fill="{SLATE}">Timestral-5M Forward</text>',
         f'  <rect x="58" y="147" width="11" height="11" rx="2.5" fill="{ORANGE}"/>',
-        f'  <text x="74" y="157" font-size="11.2" font-weight="700" fill="{ORANGE}">Timestral-5M Bidirectional (zero shot)</text>',
+        f'  <text x="74" y="157" font-size="11.2" font-weight="700" fill="{ORANGE}">timestral-ops (5M Bidir, zero shot)</text>',
         f'  <rect x="332" y="147" width="11" height="11" rx="2.5" fill="{BLUE}"/>',
         f'  <text x="348" y="157" font-size="11.2" fill="{SLATE}">TS-ICL-v2 (39M, non commercial)</text>',
-    ])
+    ]
 
     for tick in (0.0, 0.7, 1.4, 2.1, 2.8):
         ty = py0 + ph - (tick / max_mae) * ph
@@ -356,13 +341,13 @@ def build_a100_benchmarks_svg(out_path: Path) -> None:
             svg.append(f'  <text x="{bx+bar_w/2:.1f}" y="{by-5:.1f}" text-anchor="middle" font-size="9.5" font-weight="{weight}" fill="{t_color}">{val:.2f}</text>')
         svg.append(f'  <text x="{gx_center:.1f}" y="{py0+ph+20:.1f}" text-anchor="middle" font-size="12" font-weight="600" fill="{INK}">{bl} step gap</text>')
 
-    svg.append(f'  <text x="{px0+pw/2:.1f}" y="408" text-anchor="middle" font-size="10.8" fill="{MUTED}">At 64 steps, zero shot Timestral-5M matches TS-ICL-v2 RMSE (2.29 vs 2.30)</text>')
+    svg.append(f'  <text x="{px0+pw/2:.1f}" y="416" text-anchor="middle" font-size="10.8" fill="{MUTED}">At 64 steps, timestral-ops (5M) matches TS-ICL-v2 RMSE (2.29 vs 2.30)</text>')
 
-    # RIGHT PANEL: UCR 18 Datasets Speed vs Accuracy (log X axis)
-    sx0, sy0, sw, sh = 668.0, 146.0, 466.0, 230.0
-    log_min = math.log10(10.0)
+    # RIGHT PANEL: UCR_18 Speed vs Accuracy (log X axis) comparing v0.1, v0.2, MiniROCKET, TS-ICL-v2
+    sx0, sy0, sw, sh = 668.0, 148.0, 466.0, 218.0
+    log_min = math.log10(15.0)
     log_max = math.log10(1800.0)
-    acc_min, acc_max = 88.0, 97.5
+    acc_min, acc_max = 89.5, 97.0
 
     def smx(sec: float) -> float:
         return sx0 + (math.log10(sec) - log_min) / (log_max - log_min) * sw
@@ -372,47 +357,51 @@ def build_a100_benchmarks_svg(out_path: Path) -> None:
 
     svg.extend([
         '',
-        '  <!-- RIGHT PANEL: UCR 18 Speed vs Accuracy -->',
-        f'  <rect x="612" y="88" width="552" height="332" rx="14" fill="{BG_CARD}" stroke="{BORDER}" stroke-width="1.5"/>',
-        f'  <text x="634" y="114" font-size="15.5" font-weight="700" fill="{INK}">UCR 18 Datasets: Runtime vs Mean Accuracy</text>',
-        f'  <text x="634" y="132" font-size="11.2" fill="{MUTED}">Top left is best (faster and more accurate). Horizontal axis is log scale.</text>',
+        '  <!-- RIGHT PANEL: UCR_18 Speed vs Accuracy -->',
+        f'  <rect x="612" y="88" width="552" height="344" rx="14" fill="{BG_CARD}" stroke="{BORDER}" stroke-width="1.5"/>',
+        f'  <text x="634" y="114" font-size="15.5" font-weight="700" fill="{INK}">UCR_18 Classification: Runtime vs Mean Accuracy</text>',
+        f'  <text x="634" y="132" font-size="11.2" fill="{MUTED}">Top left is best (faster and more accurate). Apache 2.0 vs non commercial TS-ICL-v2.</text>',
     ])
 
-    for acc_tick in (88, 90, 92, 94, 96):
+    for acc_tick in (90, 92, 94, 96):
         ty = smy(float(acc_tick))
         svg.append(f'  <line x1="{sx0:.1f}" y1="{ty:.1f}" x2="{sx0+sw:.1f}" y2="{ty:.1f}" stroke="{BORDER}" stroke-width="1"/>')
         svg.append(f'  <text x="{sx0-10:.1f}" y="{ty+4:.1f}" text-anchor="end" font-size="11" fill="{MUTED}">{acc_tick}%</text>')
 
-    for sec_tick, label in ((10, "10s"), (30, "30s"), (100, "100s"), (300, "300s"), (1200, "1200s")):
+    for sec_tick, label in ((20, "20s"), (60, "60s"), (200, "200s"), (600, "600s"), (1200, "1200s")):
         tx = smx(float(sec_tick))
         svg.append(f'  <line x1="{tx:.1f}" y1="{sy0:.1f}" x2="{tx:.1f}" y2="{sy0+sh:.1f}" stroke="{BORDER}" stroke-width="1" stroke-dasharray="3 3"/>')
         svg.append(f'  <text x="{tx:.1f}" y="{sy0+sh+20:.1f}" text-anchor="middle" font-size="11" fill="{MUTED}">{label}</text>')
 
-    # Callout line between Timestral-5M and TS-ICL-v2
-    x5m, y5m = smx(22.37), smy(90.96)
-    x28m, y28m = smx(38.07), smy(90.70)
-    xmr, ymr = smx(53.47), smy(95.15)
+    # Trajectory arrow from v0.1 -> v0.2 pure
+    xv1, yv1 = smx(22.37), smy(90.96)
+    xv2, yv2 = smx(73.81), smy(95.45)
+    xmr, ymr = smx(58.95), smy(95.15)
     xts, yts = smx(1149.89), smy(95.51)
 
-    svg.append(f'  <line x1="{x5m:.1f}" y1="{y5m:.1f}" x2="{xts:.1f}" y2="{yts:.1f}" stroke="{ORANGE}" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="5 4"/>')
-    mid_x = (x5m + xts) / 2.0
-    mid_y = (y5m + yts) / 2.0 - 4.0
-    svg.append(f'  <rect x="{mid_x-74:.1f}" y="{mid_y-14:.1f}" width="148" height="22" rx="11" fill="{ORANGE_BG}" stroke="{ORANGE_BORDER}"/>')
-    svg.append(f'  <text x="{mid_x:.1f}" y="{mid_y+1:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="{ORANGE}">51x faster, Apache 2.0</text>')
+    svg.append(f'  <line x1="{xv1:.1f}" y1="{yv1:.1f}" x2="{xv2:.1f}" y2="{yv2:.1f}" stroke="{ORANGE}" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="4 3"/>')
+    mid_x = (xv2 + xts) / 2.0
+    mid_y = smy(93.2)
+    svg.append(f'  <line x1="{xv2:.1f}" y1="{yv2:.1f}" x2="{xts:.1f}" y2="{yts:.1f}" stroke="{ORANGE}" stroke-opacity="0.28" stroke-width="1.5" stroke-dasharray="5 4"/>')
+    svg.append(f'  <rect x="{mid_x-80:.1f}" y="{mid_y-11:.1f}" width="160" height="22" rx="11" fill="{ORANGE_BG}" stroke="{ORANGE_BORDER}"/>')
+    svg.append(f'  <text x="{mid_x:.1f}" y="{mid_y+4:.1f}" text-anchor="middle" font-size="10.8" font-weight="700" fill="{ORANGE}">15.6x faster, Apache 2.0</text>')
 
-    # Points & crisp non overlapping labels
+    # v0.1 ghost dot
+    svg.append(f'  <circle cx="{xv1:.1f}" cy="{yv1:.1f}" r="6.5" fill="{ORANGE_LIGHT}" fill-opacity="0.65" stroke="#FFFFFF" stroke-width="2"/>')
+    svg.append(f'  <text x="{xv1+12:.1f}" y="{yv1+4:.1f}" font-size="11" font-weight="600" fill="{MUTED}">v0.1 (5M): 91.0% | 22.4s</text>')
+
+    # Main points with clean non overlapping labels
     points = [
-        (x5m, y5m, ORANGE, "Timestral-5M", "91.0% | 22.4s", -2, -26, "start"),
-        (x28m, y28m, ORANGE_LIGHT, "Timestral-28M", "90.7% | 38.1s", 14, 4, "start"),
-        (xmr, ymr, SLATE, "MiniROCKET", "95.2% | 53.5s", 14, -4, "start"),
-        (xts, yts, BLUE, "TS-ICL-v2", "95.5% | 1150s (non comm.)", -14, -4, "end"),
+        (xv2, yv2, ORANGE, "timestral-ops v0.2 (5M pure)", "95.5% | 73.8s (+4.5 pts)", -12, -20, "start"),
+        (xmr, ymr, SLATE, "MiniROCKET", "95.2% | 59.0s", -14, 10, "end"),
+        (xts, yts, BLUE, "TS-ICL-v2 (39M)", "95.5% | 1150s (non comm.)", 2, 26, "end"),
     ]
     for px, py, col, title, sub, dx, dy, anchor in points:
         svg.append(f'  <circle cx="{px:.1f}" cy="{py:.1f}" r="9" fill="{col}" stroke="#FFFFFF" stroke-width="2.5"/>')
-        svg.append(f'  <text x="{px+dx:.1f}" y="{py+dy:.1f}" text-anchor="{anchor}" font-size="12" font-weight="700" fill="{col if col != SLATE else INK}">{title}</text>')
-        svg.append(f'  <text x="{px+dx:.1f}" y="{py+dy+14:.1f}" text-anchor="{anchor}" font-size="10.5" fill="{MUTED}">{sub}</text>')
+        svg.append(f'  <text x="{px+dx:.1f}" y="{py+dy:.1f}" text-anchor="{anchor}" font-size="11.5" font-weight="700" fill="{col if col != SLATE else INK}">{title}</text>')
+        svg.append(f'  <text x="{px+dx:.1f}" y="{py+dy+13:.1f}" text-anchor="{anchor}" font-size="10.2" fill="{MUTED}">{sub}</text>')
 
-    svg.append(f'  <text x="{sx0+sw/2:.1f}" y="408" text-anchor="middle" font-size="10.8" fill="{MUTED}">Total runtime across all 18 UCR train and test splits (log scale, seconds)</text>')
+    svg.append(f'  <text x="{sx0+sw/2:.1f}" y="416" text-anchor="middle" font-size="10.8" fill="{MUTED}">UEA 8 multivariate: timestral-ops 5M hybrid 96.1% (#1) vs MiniROCKET 95.5%</text>')
     svg.append('</svg>')
     out_path.write_text("\n".join(svg) + "\n", encoding="utf-8")
 
@@ -505,13 +494,10 @@ def build_logo_svg(out_path: Path) -> None:
 def main() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     logo_path = ASSETS_DIR / "timestral_ops_logo.svg"
-    comp_path = ASSETS_DIR / "timestral_vs_timestral_ops.svg"
     bench_path = ASSETS_DIR / "benchmarks_a100.svg"
     build_logo_svg(logo_path)
-    build_comparison_svg(comp_path)
     build_a100_benchmarks_svg(bench_path)
     print(f"Generated {logo_path} ({logo_path.stat().st_size} bytes)")
-    print(f"Generated {comp_path} ({comp_path.stat().st_size} bytes)")
     print(f"Generated {bench_path} ({bench_path.stat().st_size} bytes)")
 
 
