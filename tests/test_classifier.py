@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from timestral_icl.classifier import LOORidgeClassifier, TimestralClassifier
-from timestral_icl.encoder import TimestralEncoder
+from timestral_ops.classifier import LOORidgeClassifier, TimestralClassifier
+from timestral_ops.encoder import TimestralEncoder
 
 
 def _brute_force_loo_residuals(z: np.ndarray, y_onehot: np.ndarray, alpha: float) -> np.ndarray:

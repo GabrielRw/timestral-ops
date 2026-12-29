@@ -2,14 +2,14 @@
   <img src="assets/timestral_icon.svg" alt="Mistral Timestral icon" width="68" height="68">
 </p>
 
-<h1 align="center">timestral-icl</h1>
+<h1 align="center">timestral-ops</h1>
 
 <p align="center">
   Few shot classification, zero shot bidirectional probabilistic imputation, and masked patch LoRA extensions for <strong>Mistral Timestral</strong>.
 </p>
 
 <p align="center">
-  <a href="https://colab.research.google.com/github/GabrielRw/timestral-icl/blob/main/notebooks/colab_benchmarks.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
+  <a href="https://colab.research.google.com/github/GabrielRw/timestral-ops/blob/main/notebooks/colab_benchmarks.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
   <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License">
   <img src="https://img.shields.io/badge/Weights-Modified_MIT-orange.svg" alt="Modified MIT Weights">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB.svg" alt="Python 3.10+">
@@ -17,14 +17,14 @@
 </p>
 
 <p align="center">
-  <img src="assets/timestral_vs_timestral_icl.svg" alt="Comparison between vanilla Timestral and timestral-icl" width="900">
+  <img src="assets/timestral_vs_timestral_ops.svg" alt="Comparison between vanilla Timestral and timestral-ops" width="900">
 </p>
 
-`mistralai/timestral` ships fast, compact, commercially friendly time series foundation models built strictly for forward forecasting. `EDF-Lab/ts-icl` shows how powerful unified imputation and frozen representation classification are, but releases its weights under a non commercial license. `timestral-icl` brings those practical workflows directly to unmodified `Timestral-5M`, `Timestral-28M`, `Timestral-123M`, and `Timestral-209M` checkpoints under Apache 2.0.
+`mistralai/timestral` ships fast, compact, commercially friendly time series foundation models built strictly for forward forecasting. `EDF-Lab/ts-icl` shows how powerful unified imputation and frozen representation classification are, but releases its weights under a non commercial license. `timestral-ops` brings those practical workflows directly to unmodified `Timestral-5M`, `Timestral-28M`, `Timestral-123M`, and `Timestral-209M` checkpoints under Apache 2.0.
 
 ## At a Glance
 
-| Capability | `mistralai/timestral` (Vanilla) | `timestral-icl` (This Repo) | `EDF-Lab/ts-icl` (`TS-ICL-v2`) |
+| Capability | `mistralai/timestral` (Vanilla) | `timestral-ops` (This Repo) | `EDF-Lab/ts-icl` (`TS-ICL-v2`) |
 | :--- | :--- | :--- | :--- |
 | Probabilistic Forecasting | Yes (21 quantiles, covariates) | Yes (passthrough) | Yes |
 | Bidirectional Gap Imputation | No (forward only) | **Yes** (zero shot dual pass fusion) | Yes (native continuous) |
@@ -195,7 +195,7 @@ On `hohenheim-cold-room`, `Timestral-5M` slightly trails linear interpolation (`
 ## Installation
 
 ```bash
-pip install "git+https://github.com/GabrielRw/timestral-icl.git"
+pip install "git+https://github.com/GabrielRw/timestral-ops.git"
 # Or editable from source with benchmark and test extras:
 pip install -e ".[benchmarks,dev]"
 ```
@@ -208,7 +208,7 @@ Requires Python 3.10+ and `mistralai/timestral` (installed automatically).
 
 ```python
 import numpy as np
-from timestral_icl import TimestralImputer
+from timestral_ops import TimestralImputer
 
 imputer = TimestralImputer.from_pretrained("mistralai/Timestral-5M", device="cpu")
 series = np.sin(np.linspace(0, 16 * np.pi, 320)).astype(np.float32)
@@ -222,7 +222,7 @@ quantiles = imp.quantiles    # shape (320, 21), monotone across quantiles
 ### Few Shot Classification (Exact SVD LOO Ridge)
 
 ```python
-from timestral_icl import TimestralClassifier
+from timestral_ops import TimestralClassifier
 
 clf = TimestralClassifier.from_pretrained(
     "mistralai/Timestral-5M",
@@ -237,7 +237,7 @@ print(result.selected_mode, result.loo_scores)
 
 ```python
 import numpy as np
-from timestral_icl import TimestralEncoder
+from timestral_ops import TimestralEncoder
 
 encoder = TimestralEncoder.from_pretrained("mistralai/Timestral-5M", device="cpu")
 x = np.random.randn(4, 2, 256).astype(np.float32)

@@ -1,4 +1,4 @@
-"""Generate publication grade SVG visuals for timestral-icl using real Timestral inference."""
+"""Generate publication grade SVG visuals for timestral-ops using real Timestral inference."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
-from timestral_icl.imputer import TimestralImputer, _nearest_quantile_index
+from timestral_ops.imputer import TimestralImputer, _nearest_quantile_index
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "assets"
@@ -88,7 +88,7 @@ def _select_best_ahu_window() -> tuple[np.ndarray, int, int, str]:
 
 
 def build_comparison_svg(out_path: Path) -> None:
-    """Generate assets/timestral_vs_timestral_icl.svg using real Timestral-5M inference."""
+    """Generate assets/timestral_vs_timestral_ops.svg using real Timestral-5M inference."""
     imputer = TimestralImputer.from_pretrained("mistralai/Timestral-5M", device="cpu", local_files_only=True)
     truth, gap_s, gap_e, caption = _select_best_ahu_window()
 
@@ -174,7 +174,7 @@ def build_comparison_svg(out_path: Path) -> None:
         f'<svg width="1200" height="580" viewBox="0 0 1200 580" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="{FONT_SANS}">',
         f'  <rect width="1200" height="580" rx="18" fill="{BG_CANVAS}" stroke="{BORDER}" stroke-width="1.5"/>',
         '  <!-- Top Header -->',
-        f'  <text x="40" y="50" font-size="28" font-weight="750" fill="{INK}">Vanilla Timestral vs timestral-icl</text>',
+        f'  <text x="40" y="50" font-size="28" font-weight="750" fill="{INK}">Vanilla Timestral vs timestral-ops</text>',
         f'  <text x="40" y="76" font-size="14.5" fill="{SLATE}">Same frozen Mistral weights (Apache 2.0 / Modified MIT), two new zero shot capabilities added cleanly outside upstream.</text>',
         '  <!-- Subtle Mistral Sunrise Accent Rule -->',
         f'  <rect x="40" y="92" width="1120" height="3" rx="1.5" fill="url(#sunrise)"/>',
@@ -219,11 +219,11 @@ def build_comparison_svg(out_path: Path) -> None:
         f'  <circle cx="600" cy="330" r="19" fill="{ORANGE}" stroke="{BG_CANVAS}" stroke-width="3"/>',
         f'  <path d="M593 330 L607 330 M602 324 L608 330 L602 336" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
         '',
-        '  <!-- RIGHT CARD: timestral-icl -->',
+        '  <!-- RIGHT CARD: timestral-ops -->',
         f'  <rect x="628" y="114" width="536" height="432" rx="14" fill="{BG_CARD}" stroke="{ORANGE_BORDER}" stroke-width="2"/>',
         f'  <rect x="648" y="132" width="112" height="24" rx="12" fill="{ORANGE_BG}" stroke="{ORANGE_BORDER}"/>',
         f'  <text x="704" y="148" text-anchor="middle" font-size="11.5" font-weight="700" fill="{ORANGE}">EXTENSION</text>',
-        f'  <text x="772" y="149" font-size="17" font-weight="700" fill="{INK}">timestral-icl</text>',
+        f'  <text x="772" y="149" font-size="17" font-weight="700" fill="{INK}">timestral-ops</text>',
         f'  <text x="648" y="170" font-size="12" fill="{MUTED}">1. Bidirectional probabilistic imputation (real Hospital AHU03, 32 step gap)</text>',
         '',
         f'  <rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="8" fill="{BG_MUTED}" stroke="{BORDER}"/>',
@@ -419,7 +419,7 @@ def build_a100_benchmarks_svg(out_path: Path) -> None:
 
 def main() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    comp_path = ASSETS_DIR / "timestral_vs_timestral_icl.svg"
+    comp_path = ASSETS_DIR / "timestral_vs_timestral_ops.svg"
     bench_path = ASSETS_DIR / "benchmarks_a100.svg"
     build_comparison_svg(comp_path)
     build_a100_benchmarks_svg(bench_path)

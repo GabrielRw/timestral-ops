@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from timestral_icl.encoder import RandomConvFeatureExtractor, TimestralEncoder
+from timestral_ops.encoder import RandomConvFeatureExtractor, TimestralEncoder
 
 
 @pytest.fixture(scope="module")

@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 import numpy as np
 
 from timestral.forecaster import ArrayLike
-from timestral_icl.encoder import TimestralEncoder
+from timestral_ops.encoder import TimestralEncoder
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:

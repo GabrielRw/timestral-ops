@@ -11,7 +11,7 @@ from typing import Sequence
 
 import numpy as np
 
-from timestral_icl.classifier import TimestralClassifier
+from timestral_ops.classifier import TimestralClassifier
 
 DEFAULT_UCR_DATASETS = [
     "GunPoint",
@@ -54,7 +54,7 @@ def _load_archive_dataset(name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray
     except ImportError as exc:
         raise SystemExit(
             "The 'aeon' package is required for UCR and UEA benchmarks. "
-            "Install it with: pip install 'timestral-icl[benchmarks]'"
+            "Install it with: pip install 'timestral-ops[benchmarks]'"
         ) from exc
 
     x_train, y_train = load_classification(name, split="train", return_metadata=False)

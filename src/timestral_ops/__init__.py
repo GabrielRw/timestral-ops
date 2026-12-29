@@ -1,9 +1,9 @@
 """Classification, probabilistic imputation, and bidirectional LoRA for Timestral."""
 
-from timestral_icl.classifier import ClassificationResult, LOORidgeClassifier, TimestralClassifier
-from timestral_icl.encoder import EncoderOutput, RandomConvFeatureExtractor, TimestralEncoder
-from timestral_icl.imputer import ImputationResult, MissingBlock, TimestralImputer
-from timestral_icl.lora import (
+from timestral_ops.classifier import ClassificationResult, LOORidgeClassifier, TimestralClassifier
+from timestral_ops.encoder import EncoderOutput, RandomConvFeatureExtractor, TimestralEncoder
+from timestral_ops.imputer import ImputationResult, MissingBlock, TimestralImputer
+from timestral_ops.lora import (
     BidirectionalTimestralLoRA,
     LoRAConfig,
     LoRALinear,

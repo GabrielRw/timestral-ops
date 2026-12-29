@@ -1,4 +1,4 @@
-"""Real world telemetry benchmarks for timestral-icl (imputation and classification)."""
+"""Real world telemetry benchmarks for timestral-ops (imputation and classification)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from imputation_benchmark import run_benchmark as run_imputation_benchmark  # noqa: E402
 
-from timestral_icl.classifier import LOORidgeClassifier, TimestralClassifier  # noqa: E402
+from timestral_ops.classifier import LOORidgeClassifier, TimestralClassifier  # noqa: E402
 
 
 def _balanced_accuracy(y_true: np.ndarray, y_pred: np.ndarray) -> float:

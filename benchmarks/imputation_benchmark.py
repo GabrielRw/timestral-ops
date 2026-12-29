@@ -12,8 +12,8 @@ from typing import Sequence
 import numpy as np
 import torch
 
-from timestral_icl.imputer import TimestralImputer, _nearest_quantile_index
-from timestral_icl.lora import BidirectionalTimestralLoRA, LoRAConfig, generate_synthetic_series
+from timestral_ops.imputer import TimestralImputer, _nearest_quantile_index
+from timestral_ops.lora import BidirectionalTimestralLoRA, LoRAConfig, generate_synthetic_series
 
 
 def _linear_interp_fill(series: np.ndarray, mask: np.ndarray) -> np.ndarray:

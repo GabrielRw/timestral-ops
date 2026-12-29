@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from timestral_icl.lora import (
+from timestral_ops.lora import (
     BidirectionalTimestralLoRA,
     LoRAConfig,
     count_parameters,

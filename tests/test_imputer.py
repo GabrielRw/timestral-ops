@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from timestral_icl.imputer import TimestralImputer
+from timestral_ops.imputer import TimestralImputer
 
 
 @pytest.fixture(scope="module")
