@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "timestral-icl"
+version = "0.1.0"
+description = "Classification, probabilistic imputation, and bidirectional LoRA extensions for Mistral Timestral"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "scipy",
+    "timestral @ git+https://github.com/mistralai/timestral.git",
+]
+
+[project.optional-dependencies]
+benchmarks = [
+    "aeon",
+    "scikit-learn",
+    "matplotlib",
+    "pandas",
+]
+dev = [
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
