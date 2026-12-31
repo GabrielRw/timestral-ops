@@ -246,6 +246,16 @@ layers, valid = encoder.encode_dense(x, encoding_mode="dual_causal", shifts=(0, 
 * **Small data LoRA vs dual pass fusion**: Single pass `BidirectionalTimestralLoRA` trained on 404 ETT windows underperformed zero shot dual pass fusion. Keep bidirectional inference on `TimestralImputer` unless fine tuning on a much larger multi domain corpus.
 * **Larger checkpoints**: `Timestral-123M` and `Timestral-209M` have not yet been evaluated on UCR, UEA, and ETT.
 
+## Hugging Face Space Demo
+
+A standalone Apache 2.0 Gradio 5 Space lives in `spaces/timestral-ops-demo/` with CC BY 4.0 real cold room and HVAC telemetry slices (`Zenodo 15130001` and `Zenodo 23401404`), a synthetic cheese aging cave preset, custom CSV upload, interactive v0.2 door opening classification, and verified A100 benchmark charts. Its YAML metadata tags `mistralai/Timestral-5M` and `mistralai/Timestral-28M` so it appears directly on Mistral's official model cards once uploaded.
+
+```bash
+huggingface-cli login
+hf repo create timestral-ops --type space --space-sdk gradio
+hf upload YOUR_HF_USERNAME/timestral-ops spaces/timestral-ops-demo . --repo-type space
+```
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) for full terms. Builds exclusively on `mistralai/timestral` (Apache 2.0 code, Modified MIT weights) and does not bundle code or weights from `EDF-Lab/ts-icl`.
