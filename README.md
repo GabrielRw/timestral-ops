@@ -9,6 +9,8 @@
 </p>
 
 <p align="center">
+  <a href="https://huggingface.co/spaces/GabrielRw/timestral-ops"><img src="https://img.shields.io/badge/Hugging_Face-Live_Space-FFD21E?logo=huggingface&logoColor=000" alt="Hugging Face Space"></a>
+  <a href="https://pypi.org/project/timestral-ops/"><img src="https://img.shields.io/badge/PyPI-timestral--ops-3775A9?logo=pypi&logoColor=white" alt="PyPI package"></a>
   <a href="https://colab.research.google.com/github/GabrielRw/timestral-ops/blob/main/notebooks/colab_benchmarks.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
   <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License">
   <img src="https://img.shields.io/badge/Weights-Modified_MIT-orange.svg" alt="Modified MIT Weights">
@@ -185,9 +187,12 @@ On `hohenheim-cold-room`, `Timestral-5M` slightly trails linear interpolation (`
 
 ## Installation
 
+Because `mistralai/timestral` is distributed from GitHub rather than PyPI, install it first, then install `timestral-ops`:
+
 ```bash
-pip install "git+https://github.com/GabrielRw/timestral-ops.git"
-# Or editable from source with benchmark and test extras:
+pip install "git+https://github.com/mistralai/timestral.git"
+pip install timestral-ops
+# Or install directly from GitHub source with benchmark and test extras:
 pip install -e ".[benchmarks,dev]"
 ```
 
@@ -248,13 +253,7 @@ layers, valid = encoder.encode_dense(x, encoding_mode="dual_causal", shifts=(0, 
 
 ## Hugging Face Space Demo
 
-A standalone Apache 2.0 Gradio 5 Space lives in `spaces/timestral-ops-demo/` with CC BY 4.0 real cold room and HVAC telemetry slices (`Zenodo 15130001` and `Zenodo 23401404`), a synthetic cheese aging cave preset, custom CSV upload, interactive v0.2 door opening classification, and verified A100 benchmark charts. Its YAML metadata tags `mistralai/Timestral-5M` and `mistralai/Timestral-28M` so it appears directly on Mistral's official model cards once uploaded.
-
-```bash
-huggingface-cli login
-hf repo create timestral-ops --type space --space-sdk gradio
-hf upload YOUR_HF_USERNAME/timestral-ops spaces/timestral-ops-demo . --repo-type space
-```
+An instant static showcase is live at **[https://huggingface.co/spaces/GabrielRw/timestral-ops](https://huggingface.co/spaces/GabrielRw/timestral-ops)** (`spaces/timestral-ops-static/`), tagging `mistralai/Timestral-5M` and `mistralai/Timestral-28M` directly on Mistral's official model cards. A full Gradio 5 app supporting custom CSV uploads lives in `spaces/timestral-ops-demo/` for local or Hugging Face PRO deployments.
 
 ## License
 

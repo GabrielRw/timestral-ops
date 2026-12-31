@@ -1,5 +1,15 @@
 """Classification, probabilistic imputation, and bidirectional LoRA for Timestral."""
 
+try:
+    import timestral as _timestral  # noqa: F401
+except ModuleNotFoundError as exc:
+    if exc.name == "timestral":
+        raise ImportError(
+            "timestral-ops requires Mistral Timestral, which is not yet published on PyPI. "
+            'Install it first with: pip install "git+https://github.com/mistralai/timestral.git"'
+        ) from exc
+    raise
+
 from timestral_ops.classifier import (
     ClassificationResult,
     LOOKernelRidgeClassifier,

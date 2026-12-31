@@ -9,12 +9,41 @@ description = "Classification, probabilistic imputation, and bidirectional LoRA 
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = [
-    "torch",
-    "numpy",
-    "scipy",
-    "timestral @ git+https://github.com/mistralai/timestral.git",
+authors = [
+    { name = "GabrielRw" },
 ]
+keywords = [
+    "time-series",
+    "mistral",
+    "timestral",
+    "imputation",
+    "classification",
+    "foundation-models",
+    "forecasting",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.0",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "safetensors",
+    "huggingface_hub",
+]
+
+[project.urls]
+Homepage = "https://github.com/GabrielRw/timestral-ops"
+Repository = "https://github.com/GabrielRw/timestral-ops"
+Issues = "https://github.com/GabrielRw/timestral-ops/issues"
+"Live Space" = "https://huggingface.co/spaces/GabrielRw/timestral-ops"
 
 [project.optional-dependencies]
 benchmarks = [
